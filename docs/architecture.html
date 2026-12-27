@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agentic IME の仕組み</title>
+<style>
+/* HTML document design system */
+
+:root {
+  --mb-bg: #FAF9F6;
+  --mb-surface: #FFFFFF;
+  --mb-ink: #111110;
+  --mb-ink-body: #1A1A1A;
+  --mb-border: #111110;
+  --mb-rule: #DFDFDF;
+  --mb-muted: #595959;
+  --mb-faint: #A5A5A5;
+  --mb-link: #2990DA;
+  --mb-accent: #D63A2F;
+  --mb-font-sans: "Ubuntu Sans", "Noto Sans JP", sans-serif;
+  --mb-font-mono: "UbuntuMono Nerd Font", "Ubuntu Mono", monospace;
+  --mb-radius: 12px;
+  --mb-border-w: 1.5px;
+}
+
+* { box-sizing: border-box; }
+
+html {
+  background: var(--mb-bg);
+}
+
+body {
+  margin: 0;
+  background: var(--mb-bg);
+  color: var(--mb-ink-body);
+  font-family: var(--mb-font-sans);
+  font-size: 16px;
+  line-height: 1.9;
+  font-feature-settings: "palt";
+  -webkit-text-size-adjust: 100%;
+}
+
+/* ---- ページ骨格 ---------------------------------------------------- */
+
+.mb-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 40px 48px 64px;
+}
+
+.mb-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 48px;
+  align-items: start;
+}
+
+.mb-main { min-width: 0; }
+
+aside.mb-glossary {
+  position: sticky;
+  top: 24px;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding-left: 24px;
+  border-left: var(--mb-border-w) solid var(--mb-rule);
+}
+
+@media (max-width: 1000px) {
+  .mb-page { padding: 24px 20px 48px; }
+  .mb-wrap { display: block; }
+  aside.mb-glossary {
+    position: static;
+    max-height: none;
+    padding-left: 0;
+    border-left: none;
+    margin-bottom: 32px;
+  }
+}
+
+/* ---- ヘッダー・フッター --------------------------------------------- */
+
+.mb-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 8px;
+}
+
+.mb-logo {
+  flex: none;
+  height: 30px;
+  margin-top: 4px;
+}
+
+.mb-footer {
+  margin-top: 64px;
+  font-size: 12px;
+  color: var(--mb-faint);
+}
+
+/* ---- 見出し --------------------------------------------------------- */
+
+h1, h2, h3, h4 {
+  color: var(--mb-ink);
+  font-weight: 700;
+  line-height: 1.45;
+  margin: 0;
+}
+
+h1 {
+  font-size: 28px;
+  border-left: 12px solid var(--mb-ink);
+  padding-left: 18px;
+}
+
+h2 {
+  font-size: 22px;
+  border-left: 10px solid var(--mb-ink);
+  padding-left: 14px;
+  margin: 56px 0 16px;
+}
+
+h3 {
+  font-size: 18px;
+  margin: 36px 0 12px;
+}
+
+.mb-lede {
+  margin: 16px 0 0;
+  font-size: 16.5px;
+}
+
+.mb-meta-line {
+  margin: 4px 0 0;
+  font-family: var(--mb-font-mono);
+  font-size: 13px;
+  color: var(--mb-muted);
+}
+
+/* ---- 本文要素 -------------------------------------------------------- */
+
+p { margin: 12px 0; }
+
+a {
+  color: var(--mb-link);
+  text-decoration: none;
+}
+
+a:hover { text-decoration: underline; }
+
+strong { color: var(--mb-ink); }
+
+em {
+  font-style: normal;
+  color: var(--mb-accent);
+  font-weight: 700;
+}
+
+ul, ol { padding-left: 1.6em; margin: 12px 0; }
+
+ul { list-style: none; }
+
+ul > li { position: relative; }
+
+ul > li::before {
+  content: "";
+  position: absolute;
+  left: -1.15em;
+  top: 0.85em;
+  width: 0.42em;
+  height: 0.42em;
+  border-radius: 50%;
+  background: var(--mb-ink);
+}
+
+ul ul > li::before {
+  width: 0.3em;
+  height: 0.3em;
+  top: 0.9em;
+  background: var(--mb-muted);
+}
+
+hr {
+  border: none;
+  border-top: var(--mb-border-w) solid var(--mb-rule);
+  margin: 40px 0;
+}
+
+/* ---- カード ---------------------------------------------------------- */
+
+.mb-card {
+  background: var(--mb-surface);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: var(--mb-radius);
+  padding: 20px 24px;
+  margin: 20px 0;
+}
+
+.mb-card > :first-child { margin-top: 0; }
+.mb-card > :last-child { margin-bottom: 0; }
+
+.mb-card-title {
+  text-align: center;
+  font-weight: 700;
+  font-size: 17px;
+  color: var(--mb-ink);
+  border-bottom: var(--mb-border-w) solid var(--mb-border);
+  margin: -20px -24px 16px;
+  padding: 12px 24px;
+}
+
+/* .mb-card > :first-child の margin-top: 0 に負けないよう帯の食い込みを明示する */
+.mb-card > .mb-card-title:first-child { margin-top: -20px; }
+
+.mb-card-label {
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--mb-ink);
+  margin: 0 0 8px;
+}
+
+.mb-grid-2, .mb-grid-3 {
+  display: grid;
+  gap: 20px;
+  align-items: stretch;
+  margin: 20px 0;
+}
+
+.mb-grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.mb-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.mb-grid-2 > .mb-card, .mb-grid-3 > .mb-card { margin: 0; }
+
+@media (max-width: 1000px) {
+  .mb-grid-2, .mb-grid-3 { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* ---- 要約ボックス ----------------------------------------------------- */
+
+.mb-summary {
+  background: var(--mb-surface);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: var(--mb-radius);
+  padding: 20px 24px;
+  margin: 24px 0;
+}
+
+.mb-summary::before {
+  content: "要点";
+  display: block;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--mb-ink);
+  margin-bottom: 8px;
+}
+
+.mb-summary > :last-child { margin-bottom: 0; }
+
+/* ---- 目次 ------------------------------------------------------------ */
+
+nav.mb-toc {
+  background: var(--mb-surface);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: var(--mb-radius);
+  padding: 16px 24px;
+  margin: 24px 0;
+}
+
+nav.mb-toc ol {
+  list-style: none;
+  counter-reset: toc;
+  margin: 0;
+  padding: 0;
+}
+
+nav.mb-toc > ol > li { counter-increment: toc; }
+
+nav.mb-toc > ol > li::before {
+  content: counter(toc, decimal-leading-zero);
+  font-family: var(--mb-font-mono);
+  color: var(--mb-muted);
+  margin-right: 0.8em;
+}
+
+nav.mb-toc ol ol { padding-left: 2.6em; }
+
+nav.mb-toc a { color: var(--mb-ink-body); }
+nav.mb-toc a:hover { color: var(--mb-link); }
+
+/* ---- チップ（角丸の小ラベル） ------------------------------------------ */
+
+.mb-chip {
+  display: inline-block;
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: 8px;
+  padding: 0 0.6em;
+  font-size: 14px;
+  line-height: 1.7;
+  background: var(--mb-surface);
+  color: var(--mb-ink);
+  margin: 2px 2px;
+}
+
+/* ---- 引用 ------------------------------------------------------------ */
+
+blockquote.mb-quote {
+  background: var(--mb-surface);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: var(--mb-radius);
+  padding: 20px 28px;
+  margin: 24px 0;
+}
+
+blockquote.mb-quote::before {
+  content: "";
+  display: block;
+  width: 26px;
+  height: 20px;
+  margin-bottom: 8px;
+  background: var(--mb-ink);
+  -webkit-mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 20"><path d="M0 20V11C0 5 3 1 9 0l1 3c-3 1-5 3-5 6h6v11H0zm15 0V11c0-6 3-10 9-11l1 3c-3 1-5 3-5 6h6v11H15z"/></svg>') no-repeat center / contain;
+  mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 26 20"><path d="M0 20V11C0 5 3 1 9 0l1 3c-3 1-5 3-5 6h6v11H0zm15 0V11c0-6 3-10 9-11l1 3c-3 1-5 3-5 6h6v11H15z"/></svg>') no-repeat center / contain;
+}
+
+blockquote.mb-quote .mb-quote-original {
+  margin: 0 0 14px;
+}
+
+blockquote.mb-quote .mb-quote-ja {
+  border-top: var(--mb-border-w) solid var(--mb-rule);
+  padding-top: 14px;
+  margin: 0;
+}
+
+blockquote.mb-quote .mb-quote-source {
+  font-family: var(--mb-font-mono);
+  font-size: 13px;
+  margin: 12px 0 0;
+}
+
+/* ---- 用語リスト・表 ----------------------------------------------------- */
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  background: var(--mb-surface);
+  font-size: 14.5px;
+  line-height: 1.7;
+}
+
+th, td {
+  border: var(--mb-border-w) solid var(--mb-rule);
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: break-word;
+}
+
+th {
+  color: var(--mb-ink);
+  border-bottom: var(--mb-border-w) solid var(--mb-border);
+  background: var(--mb-surface);
+}
+
+/* 行見出しのラベル列。折り返しを禁止し、残り幅を本文列へ譲る */
+th.mb-rowlabel, td.mb-rowlabel { white-space: nowrap; }
+
+aside.mb-glossary h2 {
+  border-left: none;
+  padding-left: 0;
+  font-size: 16px;
+  margin: 0 0 12px;
+}
+
+aside.mb-glossary table { font-size: 13.5px; }
+
+aside.mb-glossary th, aside.mb-glossary td { padding: 6px 8px; }
+
+/* ---- コード・等幅 ------------------------------------------------------ */
+
+code, kbd, samp {
+  font-family: var(--mb-font-mono);
+  font-size: 0.92em;
+}
+
+p code, li code, td code {
+  background: #F1EFE9;
+  border-radius: 5px;
+  padding: 0.08em 0.35em;
+}
+
+pre {
+  background: var(--mb-surface);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: var(--mb-radius);
+  padding: 16px 20px;
+  overflow-x: auto;
+  line-height: 1.6;
+  margin: 20px 0;
+}
+
+pre code {
+  background: none;
+  padding: 0;
+  font-size: 13.5px;
+}
+
+/* ---- シンタックスハイライト（Highlight.js） ----------------------------- */
+
+pre code.hljs {
+  display: block;
+  overflow-x: auto;
+  color: var(--mb-ink-body);
+  background: transparent;
+}
+
+.hljs-comment,
+.hljs-quote,
+.hljs-meta,
+.hljs-doctag {
+  color: var(--mb-muted);
+  font-style: italic;
+}
+
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-selector-id,
+.hljs-built_in,
+.hljs-type {
+  color: var(--mb-link);
+  font-weight: 700;
+}
+
+.hljs-string,
+.hljs-attr,
+.hljs-literal,
+.hljs-number,
+.hljs-regexp {
+  color: var(--mb-accent);
+}
+
+.hljs-title,
+.hljs-title.function_,
+.hljs-title.class_,
+.hljs-section,
+.hljs-name,
+.hljs-selector-class {
+  color: var(--mb-ink);
+  font-weight: 700;
+}
+
+.hljs-variable,
+.hljs-property,
+.hljs-params,
+.hljs-symbol,
+.hljs-bullet {
+  color: var(--mb-ink-body);
+}
+
+/* ---- 図 ---------------------------------------------------------------- */
+
+figure.mb-figure {
+  margin: 24px 0;
+  text-align: center;
+}
+
+figure.mb-figure svg { max-width: 100%; height: auto; }
+
+figure.mb-figure img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+  border-radius: 6px;
+}
+
+figure.mb-figure figcaption {
+  font-family: var(--mb-font-mono);
+  font-size: 13px;
+  color: var(--mb-muted);
+  margin-top: 8px;
+  text-align: center;
+}
+
+.mb-figure-frame {
+  background: var(--mb-surface);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: var(--mb-radius);
+  padding: 24px;
+}
+
+/* 狭い画面では図の表示幅を優先し、文字の過度な縮小を防ぐ。 */
+@media (max-width: 480px) {
+  .mb-figure-frame { padding: 8px; }
+}
+
+/* ---- 読みやすい差分（GitHub風。緑・赤の淡背景は差分部品に限る機能色） --------- */
+
+pre.mb-diff {
+  padding: 12px 0;
+  /* span間の改行テキストノードが空行にならないよう、行スパン側だけ pre にする */
+  white-space: normal;
+}
+
+pre.mb-diff .add, pre.mb-diff .del, pre.mb-diff .ctx {
+  display: block;
+  white-space: pre;
+  padding: 1px 20px 1px 8px;
+}
+
+pre.mb-diff .add::before,
+pre.mb-diff .del::before,
+pre.mb-diff .ctx::before {
+  display: inline-block;
+  width: 1.4em;
+  color: var(--mb-muted);
+}
+
+pre.mb-diff .add {
+  background: #E6FFEC;
+}
+
+pre.mb-diff .add::before {
+  content: "+";
+  color: #1A7F37;
+}
+
+pre.mb-diff .del {
+  background: #FFEBE9;
+}
+
+pre.mb-diff .del::before {
+  content: "-";
+  color: #CF222E;
+}
+
+pre.mb-diff .ctx::before { content: " "; }
+
+/* ---- 印刷 --------------------------------------------------------------- */
+
+@media print {
+  @page { size: A4; margin: 15mm; }
+
+  html, body {
+    font-size: 10.5pt;
+    line-height: 1.55;
+    background: #FFFFFF;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .mb-page { max-width: none; padding: 0; }
+
+  .mb-wrap { display: block; }
+
+  aside.mb-glossary {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    padding-left: 0;
+    border-left: none;
+    margin-top: 24px;
+    padding-top: 16px;
+    border-top: 2px solid #000;
+    break-before: page;
+    page-break-before: always;
+  }
+
+  h1, h2, h3, h4 { break-after: avoid; page-break-after: avoid; }
+
+  .mb-card, .mb-summary, blockquote.mb-quote, figure.mb-figure,
+  nav.mb-toc, table, tr, pre, .mb-lede {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .mb-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+  a { color: #000; text-decoration: none; }
+  a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 0.85em;
+    font-family: var(--mb-font-mono);
+    word-break: break-all;
+  }
+}
+
+/* ---- 数式コピー --------------------------------------------------------- */
+
+.mb-math-block {
+  margin: 20px 0;
+  overflow-x: auto;
+}
+
+.mb-math-copy {
+  font-family: var(--mb-font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 1px 8px;
+  background: var(--mb-surface);
+  color: var(--mb-ink);
+  border: var(--mb-border-w) solid var(--mb-border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.mb-math-copy:hover { background: var(--mb-rule); }
+
+.mb-math-block > .mb-math-copy {
+  display: block;
+  margin-left: auto;
+}
+
+.mb-math-inline > .mb-math-copy {
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
+@media print {
+  .mb-math-copy { display: none; }
+}
+</style>
+<style>
+.mb-main td code {overflow-wrap:anywhere;white-space:normal}
+figure.mb-figure .mb-figure-frame svg {display:block;width:100%;min-width:0;max-width:440px;margin:auto}
+@media screen and (min-width:1001px){.mb-main{grid-area:1/1}aside.mb-glossary{grid-area:1/2}}
+</style>
+</head>
+<body>
+<div class="mb-page">
+<header class="mb-header"><div>
+<h1>Agentic IME の仕組み</h1>
+<p class="mb-meta-line">Ubuntu 24.04　/　2026-12-27</p>
+</div></header>
+<p class="mb-lede">「あした」を「明日」に変えるなら Space。相手に送る一文まで整えたいときは Ctrl+Space。二つのキーで処理がどこに分かれ、いつ文章が入力欄に確定するのかを追います。</p>
+<nav class="mb-toc"><ol>
+<li><a href="#terms">用語</a></li>
+<li><a href="#input">入力中の文字は誰が管理するか</a></li>
+<li><a href="#ubuntu">Ubuntu で IME が動く仕組み</a></li>
+<li><a href="#routes">キーで分かれる二つの経路</a></li>
+<li><a href="#wire">IBus と Mozc の通信を追う</a></li>
+<li><a href="#bytes">Mozc に届く 8 バイト</a></li>
+<li><a href="#async">AI 仲介サービスの通信</a></li>
+<li><a href="#example">会議の欠席を丁寧に伝える</a></li>
+<li><a href="#skills">Skills で投稿案を作る・評価する</a></li>
+<li><a href="#limits">外部に送る範囲と取り消しの限界</a></li>
+</ol></nav>
+<div class="mb-wrap">
+<aside class="mb-glossary">
+<h2 id="terms">用語</h2>
+<table>
+<tr><td class="mb-rowlabel">IME</td><td>キー入力を日本語の文字や文に変換するソフトウェア。</td></tr>
+<tr><td class="mb-rowlabel">IBus</td><td>Ubuntu 上でアプリと IME の間を取り持つ仕組み。</td></tr>
+<tr><td class="mb-rowlabel">Mozc</td><td>端末内で読みを解釈し、かな漢字変換の候補を作るエンジン。</td></tr>
+<tr><td class="mb-rowlabel">未確定文字</td><td>入力欄に表示されていても、まだ変換や修正ができる文字。</td></tr>
+<tr><td class="mb-rowlabel">確定</td><td>IME が採用した文字列をアプリに渡すこと。</td></tr>
+<tr><td class="mb-rowlabel">AI API</td><td>文章と指示を受け取り、生成した文章を返す外部サービスの窓口。</td></tr>
+<tr><td class="mb-rowlabel">プロセス</td><td>OS が個別に管理する、実行中のプログラム。</td></tr>
+<tr><td class="mb-rowlabel">Skill</td><td>文章をどう編集・評価するかを記した指示書。IME では出力形式と組にして使います。</td></tr>
+</table>
+</aside>
+<main class="mb-main">
+<h2 id="input">入力中の文字は誰が管理するか</h2>
+<p>Shift+Space で日本語入力と直接入力を切り替えます。Mozc の候補を表示しているときは前の候補に移ります。以下では日本語入力中の動作を説明します。</p>
+<p>「あした」と打つと、入力欄には下線付きの文字が現れます。この段階では、アプリに渡す表記をまだ選べます。Agentic IME は IBus からキー操作を受け取り、Mozc が返した文字列、カーソル位置、候補一覧を IBus に伝えて画面を更新します。</p>
+<p>この仕組みを使えば、同じ読みから漢字を選ぶことも、文全体を AI に書き直してもらうこともできます。どちらの操作でも、画面に候補を見せる処理と、アプリへ文字を確定する処理は別です。</p>
+<h2 id="ubuntu">Ubuntu で IME が動く仕組み</h2>
+<p>Ubuntu の「設定」で日本語の入力ソースに Agentic IME を追加すると、エディタやブラウザから同じ変換機能を使えます。アプリごとに AI 機能を組み込まなくてよいのは、IBus が入力欄と変換処理を仲介するからです。</p>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 340 364" role="img" aria-labelledby="ost osd">
+<title id="ost">Ubuntu の入力ソースとアプリ</title>
+<desc id="osd">登録ファイルが IBus に起動方法を伝える。アプリと入力エンジンは IBus を介してやりとりし、エンジンは二つの別プロセスと通信する。</desc>
+<defs><marker id="osa" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+<path d="M81 70V100" stroke="black" stroke-width="1.6" fill="none" marker-start="url(#osa)" marker-end="url(#osa)"/>
+<path d="M259 70V100" stroke="black" stroke-width="1.6" fill="none" marker-end="url(#osa)"/>
+<path d="M170 166V196" stroke="black" stroke-width="1.6" fill="none" marker-start="url(#osa)" marker-end="url(#osa)"/>
+<path d="M81 262V292" stroke="black" stroke-width="1.6" fill="none" marker-start="url(#osa)" marker-end="url(#osa)"/>
+<path d="M259 262V292" stroke="black" stroke-width="1.6" fill="none" marker-start="url(#osa)" marker-end="url(#osa)"/>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="4" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="81" y="30" font-weight="bold">アプリ</text>
+<text x="81" y="54">編集中の入力欄</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="182" y="4" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="259" y="30" font-weight="bold">agentic.xml</text>
+<text x="259" y="54">起動方法を登録</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="100" width="332" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="170" y="126" font-weight="bold">IBus</text>
+<text x="170" y="150">入力欄とエンジンをつなぐ</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="196" width="332" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="170" y="222" font-weight="bold">engine.py</text>
+<text x="170" y="246">キーを解釈し、表示と確定を管理</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="292" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="81" y="318" font-weight="bold">mozc_server</text>
+<text x="81" y="342">かな漢字変換</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="182" y="292" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="259" y="318" font-weight="bold">service.py</text>
+<text x="259" y="342">AI への依頼</text>
+</g>
+</svg>
+</div>
+<figcaption>図 1　Ubuntu 上の役割分担。片方向の線は登録情報の参照元から利用先へ、両方向の線は実行時のやりとりを示します。setup.sh、engine.py、mozc.py に基づきます。</figcaption>
+</figure>
+<h3>入力ソースを選ぶと何が起きるか</h3>
+<p><code>setup.sh</code> が生成する <code>agentic.xml</code> には、表示名と起動コマンドが入っています。これを IBus のコンポーネント用ディレクトリに登録すると、IBus はプロジェクト専用の Python で <code>engine.py</code> を起動できます。起動したプログラムは IBus に <code>agentic-ime</code> という名前でエンジンの作成方法を登録し、キー入力や入力欄の切り替えを待ちます。</p>
+<h3>なぜ隣の入力欄に提案が出ないのか</h3>
+<p>たとえばメール本文を選択して変換を頼み、返事が来る前に宛先欄へ移ったとします。IBus から元の欄を離れたと通知されると、エンジンは保留中の提案を取り消します。選択範囲はアプリから届くカーソル位置と選択の起点で判定するため、アプリがどこまで通知するかが再変換の可否に関わります。</p>
+<details>
+<summary>Mozc と AI 仲介サービスは誰が起動する？</summary>
+<p><code>mozc.py</code> はまず既存の Mozc サーバーに接続し、接続できなければ <code>mozc_server</code> の起動を試みます。変換中の状態を区別するため、接続先でセッションを作り、その識別番号を使ってキー操作を送ります。</p>
+<p>AI 側では、端末内のプログラム同士をつなぐ Unix ドメインソケットを使います。入力エンジンは起動時にサービスの状態を問い合わせます。接続先がなく、認証情報が利用できれば <code>service.py</code> を起動します。Ubuntu のサービス管理機能である systemd にユーザー単位で起動を任せる構成もあります。サービスの起動確認だけでは入力文を AI に送りません。</p>
+</details>
+<h2 id="routes">キーで分かれる二つの経路</h2>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 320 324" role="img" aria-labelledby="title desc">
+<title id="title">通常変換と手動 AI 変換の通信経路</title>
+<desc id="desc">入力エンジンは端末内の Mozc または AI 仲介サービスとやりとりする。仲介サービスだけが外部の AI API に接続する。</desc>
+<g fill="none" stroke="currentColor" stroke-width="1.4">
+<rect x="2" y="2" width="316" height="232" rx="12" stroke-dasharray="5 4"/>
+<rect x="25" y="35" width="270" height="65" rx="8"/>
+<path d="M82 100v46 M238 100v46 M238 210v55"/>
+<rect x="14" y="146" width="136" height="64" rx="8"/>
+<rect x="170" y="146" width="136" height="64" rx="8"/>
+<rect x="170" y="265" width="136" height="54" rx="8"/>
+</g>
+<g text-anchor="middle" fill="currentColor" font-size="16">
+<text x="46" y="24">端末内</text>
+<text x="160" y="60" font-weight="bold">Agentic IME</text>
+<text x="160" y="84">IBus と入出力を調整</text>
+<g stroke="white" stroke-width="9" paint-order="stroke" font-family="monospace">
+<text x="82" y="128">Space</text><text x="238" y="128">Ctrl+Space</text>
+</g>
+<text x="82" y="171" font-weight="bold">Mozc</text>
+<text x="82" y="194">かな漢字変換</text>
+<text x="238" y="171" font-weight="bold">AI 仲介サービス</text>
+<text x="238" y="194">依頼と応答</text>
+<text x="238" y="298">外部の AI API</text>
+</g></svg>
+</div>
+<figcaption>図 2　実線は依頼と応答が行き来する経路、破線は端末の境界です。engine.py、mozc.py、service.py をもとに作図しました。</figcaption>
+</figure>
+<h3>Space で読みを変換する</h3>
+<p>入力エンジンは同じ入力の状態を Mozc と共有しながら、キー操作を順に渡します。Space を押すと、Mozc が返した順に候補を表示します。候補を選んで確定すると、Mozc が返した確定文字列を IBus 経由でアプリに渡します。候補の並びは AI の応答に左右されません。</p>
+<h3>Ctrl+Space で文章を生成する</h3>
+<p>入力エンジンは未確定文字を優先し、なければアプリが通知した選択文を使います。別のプロセスで動く <code>service.py</code> が、変換の指示と対象の文章を設定先の AI API に送ります。入力エンジンは待機中の表示を出し、結果が届いたら提案を表示します。</p>
+<p>待っている間に Esc を押すとどうなるでしょうか。入力エンジンは取り消し時に管理番号を更新します。応答が届いても、依頼時の番号と現在の番号が違えば、その提案を表示しません。</p>
+<h2 id="wire">IBus と Mozc の通信を追う</h2>
+<p><code>engine.py</code> は二つの通信規約をつなぐ役目です。IBus に対してはキー操作を受け取る側、Mozc に対しては変換を依頼する側です。どちらも端末内のプロセス間通信（IPC）ですが、メッセージの形式も返事の意味も違います。</p>
+<table>
+<thead><tr><th>通信相手</th><th>通信方式</th><th>返ってくるもの</th></tr></thead>
+<tbody>
+<tr><th class="mb-rowlabel" scope="row">IBus</th><td>D-Bus のメソッド呼び出し</td><td>エンジンから処理済みかどうかを返す。表示は別途通知</td></tr>
+<tr><th class="mb-rowlabel" scope="row">Mozc</th><td>Unix ソケット上の Protocol Buffers</td><td>変換状態や候補を含む Output</td></tr>
+<tr><th class="mb-rowlabel" scope="row">AI 仲介</th><td>Unix ソケット上の JSON</td><td>提案文やエラーなど</td></tr>
+</tbody></table>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 354 485" role="img" aria-labelledby="bustitle busdesc" font-size="16" text-anchor="middle">
+<title id="bustitle">通信方式と処理の分岐</title><desc id="busdesc">図 3　IBus から受けた操作を engine.py が振り分けます。両矢印は要求と応答、横の破線は端末の境界です。Mozc への接続は engine.py 内の mozc.py が担当します。</desc>
+<defs><marker id="bustip" markerWidth="7" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0L7 4L0 8Z"/></marker></defs>
+<rect x="8" y="4" width="338" height="40" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="177" y="30" font-weight="700">IBus デーモン</text>
+<rect x="8" y="136" width="338" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="177" y="163" font-weight="700">engine.py  ·  IBus.Engine</text>
+<path d="M23 44V136" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#bustip)"/>
+<path d="M331 136V44" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#bustip)"/>
+<text x="177" y="69" font-weight="700">D-Bus</text>
+<text x="177" y="94" font-weight="400">受信　ProcessKeyEvent</text>
+<text x="177" y="118" font-weight="400">通知　CommitText など</text>
+<path d="M16 178V300" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#bustip)" marker-start="url(#bustip)"/>
+<text x="96" y="211" font-weight="700">同期で待つ</text>
+<text x="96" y="239" font-weight="400">Unix ソケット</text>
+<text x="96" y="266" font-weight="400">Protobuf</text>
+<rect x="6" y="300" width="164" height="43" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="88" y="327" font-weight="700">mozc_server</text>
+<path d="M194 178V300" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#bustip)" marker-start="url(#bustip)"/>
+<text x="274" y="211" font-weight="700">別スレッド</text>
+<text x="274" y="239" font-weight="400">Unix ソケット</text>
+<text x="274" y="266" font-weight="400">JSON</text>
+<rect x="184" y="300" width="164" height="43" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="266" y="327" font-weight="700">service.py</text>
+<path d="M194 343V438" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#bustip)" marker-start="url(#bustip)"/>
+<text x="272" y="370" font-weight="700">HTTPS</text>
+<text x="272" y="394" font-weight="400">POST / JSON</text>
+<text x="272" y="420" font-weight="400">生成結果</text>
+<path d="M4 403H350" stroke="black" stroke-dasharray="4 5"/><text x="46" y="393" font-weight="400">端末内</text>
+<text x="46" y="426" font-weight="400">端末外</text>
+<rect x="184" y="438" width="164" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="266" y="465" font-weight="700">AI API</text>
+</svg>
+</div>
+<figcaption>図 3　IBus から受けた操作を engine.py が振り分けます。両矢印は要求と応答、横の破線は端末の境界です。Mozc への接続は engine.py 内の mozc.py が担当します。</figcaption>
+</figure>
+<h3>IBus はどうやって Python の関数を呼ぶ？</h3>
+<p>D-Bus は、別プロセスが公開した機能を名前で呼び出したり、状態の変化を通知したりする仕組みです。ここでは IBus 専用のバスを使います。呼び出して返事を受ける操作を「メソッド」、送り手からの通知を「シグナル」と呼びます。</p>
+<ol>
+<li><code>engine.py</code> は <code>IBus.Bus</code> で接続し、<code>org.freedesktop.IBus.Agentic</code> という通信先の名前を要求します。</li>
+<li><code>IBus.Factory</code> に登録した <code>agentic-ime</code> を IBus が <code>CreateEngine</code> で指定すると、ライブラリが Python の <code>Engine</code> を生成し、そのインスタンスの宛先となるオブジェクトパスを返します。</li>
+<li>その宛先で <code>org.freedesktop.IBus.Engine</code> の <code>ProcessKeyEvent</code> が呼ばれると、IBus の Python バインディングが <code>do_process_key_event(key, code, state)</code> を呼びます。D-Bus の受信処理はライブラリが担います。</li>
+</ol>
+<p>具体的に「あした」が未確定で、候補をまだ開いていない場面を追います。下の図は通常変換に成功したときの主要な通信です。</p>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 350 394" role="img" aria-labelledby="seqtitle seqdesc">
+<title id="seqtitle">最初の Space を押して候補が出るまで</title>
+<desc id="seqdesc">IBus がエンジンにキーを渡す。エンジンは Mozc の応答を待ち、未確定文と候補を IBus に通知してから処理済みと返す。</desc>
+<defs>
+<marker id="filled" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker>
+<marker id="open" markerWidth="9" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" stroke="black" fill="none"/></marker>
+</defs>
+<g stroke="black" fill="none" stroke-width="1.4">
+<rect x="1" y="3" width="68" height="36" rx="7"/>
+<rect x="121" y="3" width="108" height="36" rx="7"/>
+<rect x="281" y="3" width="68" height="36" rx="7"/>
+<path d="M35 39V390M175 39V390M315 39V390" stroke-dasharray="3 5" stroke-width="1"/>
+<path d="M35 97H175" marker-end="url(#filled)"/>
+<path d="M175 154H315" marker-end="url(#filled)"/>
+<path d="M315 210H175" stroke-dasharray="6 4" marker-end="url(#filled)"/>
+<path d="M175 266H35" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<path d="M175 322H35" stroke-dasharray="6 4" marker-end="url(#open)"/>
+<path d="M175 378H35" stroke-dasharray="6 4" marker-end="url(#filled)"/>
+</g>
+<g font-size="16" text-anchor="middle">
+<text x="35" y="27">IBus</text><text x="175" y="27">engine.py</text><text x="315" y="27">Mozc</text>
+<text x="105" y="65">キーイベント</text><text x="105" y="85">Space</text>
+<text x="245" y="125">SEND_KEY</text><text x="245" y="144">SPACE</text>
+<text x="245" y="181">Output</text><text x="245" y="200">変換中の文・候補</text>
+<text x="105" y="255">未確定文を更新</text>
+<text x="105" y="311">候補一覧を更新</text>
+<text x="105" y="367">処理済み（true）</text>
+</g>
+</svg>
+</div>
+<figcaption>図 4　上から下へ時間が進みます。横の実線は要求、破線の黒い矢印は応答、破線の開いた矢印は通知です。engine.py と mozc.py に基づく模式図です。</figcaption>
+</figure>
+<h3>処理済みでも、文字はまだ確定していない</h3>
+<p><code>ProcessKeyEvent(uuu)</code> と戻り型 <code>b</code> の <code>u</code> は符号なし 32 ビット整数、<code>b</code> は真偽値です。3 個の引数は順にキーの意味を表す <code>keyval</code>、物理キーに対応する <code>keycode</code>、修飾キーやキーを離した状態を表す <code>state</code> です。この実装は中央の引数を使わず、キーを離したイベントには false を返します。</p>
+<p>通常変換で Mozc の <code>consumed</code> が偽なら、エンジンも false を返し、アプリ側でキーを処理できるようにします。真なら <code>render</code> が表示を更新して true を返します。画面の各部分に対応する通知は次の通りです。</p>
+<table>
+<thead><tr><th>Mozc の Output</th><th>IBus のシグナルと役割</th></tr></thead>
+<tbody>
+<tr><td><code>preedit.segment</code></td><td><code>UpdatePreeditText</code> で文節を連結した文字列とカーソル位置を表示</td></tr>
+<tr><td><code>all_candidate_words.candidates</code></td><td>Space で得た候補を <code>UpdateLookupTable</code> で通知。1 ページは 9 件</td></tr>
+<tr><td><code>result.value</code></td><td>確定文字列があれば <code>CommitText</code> でアプリに渡す</td></tr>
+</tbody></table>
+<p>選択文の取得は逆方向です。IBus が <code>SetSurroundingText</code> で本文、カーソル位置、選択の起点を渡し、<code>do_set_surrounding_text</code> が文字単位で範囲を求めます。ここで受け取る本文全体と、AI に渡す選択部分は区別しています。</p>
+<h2 id="bytes">Mozc に届く 8 バイト</h2>
+<p>Protocol Buffers は、あらかじめ決めた項目番号と型に従ってデータをバイト列に変換する形式です。<code>setup.sh</code> は Mozc 2.28.4715.102 の定義から Python 用の読み書き処理を生成します。<code>mozc.py</code> はその <code>Input</code> と <code>Output</code> を直接使います。</p>
+<h3>接続は毎回、変換状態はセッション単位</h3>
+<p>最初に <code>CREATE_SESSION</code> で識別番号を受け取り、<code>SEND_COMMAND</code> で <code>TURN_ON_IME</code> とひらがなモードを指定します。その後はキーごとに接続を開き直しても、同じ番号を添えることで Mozc が「あした」までの入力を引き継げます。</p>
+<p>セッション番号を仮に 1 として、最初の Space を送る例です。プロジェクトの生成済み定義で作った実際のバイト列を、項目ごとに区切りました。通信を採取した値ではありません。</p>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 354 308" role="img" aria-labelledby="pkttitle pktdesc" font-size="16" text-anchor="middle">
+<title id="pkttitle">Space のバイト列を 2 バイトずつ読む</title><desc id="pktdesc">図 5　左から送信順に並べた 8 バイトです。右側の 4 バイトはキー情報の項目と長さ、その中身を表します。セッション番号は例として 1 を使いました。</desc>
+<defs><marker id="pkttip" markerWidth="7" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0L7 4L0 8Z"/></marker></defs>
+<text x="177" y="23" font-weight="700">Input  ·  最初の Space</text>
+<text x="45" y="59" font-weight="400">種類</text>
+<rect x="3" y="72" width="84" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="45" y="99" font-weight="700">08 03</text>
+<text x="45" y="140" font-weight="400">SEND_KEY</text>
+<text x="133" y="59" font-weight="400">番号</text>
+<rect x="91" y="72" width="84" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="133" y="99" font-weight="700">10 01</text>
+<text x="133" y="140" font-weight="400">ID = 1</text>
+<text x="221" y="59" font-weight="400">長さ</text>
+<rect x="179" y="72" width="84" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="221" y="99" font-weight="700">1a 02</text>
+<text x="221" y="140" font-weight="400">2 バイト</text>
+<text x="309" y="59" font-weight="400">キー</text>
+<rect x="267" y="72" width="84" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="309" y="99" font-weight="700">18 04</text>
+<text x="309" y="140" font-weight="400">SPACE</text>
+<path d="M181 153v9h168v-9M265 162v20H177v14" fill="none" stroke="black"/><rect x="8" y="196" width="338" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="177" y="223" font-weight="700">key  ·  キー情報の内訳</text>
+<text x="88" y="267" font-weight="700">18</text>
+<text x="266" y="267" font-weight="700">04</text>
+<text x="88" y="291" font-weight="400">特殊キーの項目</text>
+<text x="266" y="291" font-weight="400">Space の値</text>
+<path d="M177 249V299" stroke="black"/></svg>
+</div>
+<figcaption>図 5　左から送信順に並べた 8 バイトです。右側の 4 バイトはキー情報の項目と長さ、その中身を表します。セッション番号は例として 1 を使いました。</figcaption>
+</figure>
+<table>
+<thead><tr><th>16 進数</th><th>意味</th></tr></thead>
+<tbody>
+<tr><th class="mb-rowlabel" scope="row"><code>08 03</code></th><td>第 1 項目は要求の種類。値 3 は SEND_KEY</td></tr>
+<tr><th class="mb-rowlabel" scope="row"><code>10 01</code></th><td>第 2 項目はセッション番号。例では 1</td></tr>
+<tr><th class="mb-rowlabel" scope="row"><code>1a 02</code></th><td>第 3 項目はキー情報。続く 2 バイトがその中身</td></tr>
+<tr><th class="mb-rowlabel" scope="row"><code>18 04</code></th><td>キー情報の第 3 項目は特殊キー。値 4 は SPACE</td></tr>
+</tbody></table>
+<p>同じセッションで英字の a を押すと末尾は <code>08 61</code> になります。通常文字は <code>key_code</code> に文字コード 97 を入れます。名前が似ている IBus の物理キーコードをそのまま転送すると、意味が変わってしまいます。</p>
+<p><strong>2 回目の Space では要求の種類も変わります。</strong> 候補一覧が開いていれば、<code>choose</code> が次の候補を選び、<code>SEND_COMMAND</code> で <code>HIGHLIGHT_CANDIDATE</code> を送ります。外側の ID はセッション、内側の ID は Mozc が各候補に付けた番号です。</p>
+<details open>
+<summary>Session.call が 1 回の通信で行うこと</summary>
+<ol>
+<li>設定ディレクトリの <code>mozc/.session.ipc</code> を <code>IPCPathInfo</code> として読み、接続先のキーを取得します。標準の設定ディレクトリは <code>~/.config</code> です。</li>
+<li>キーを使い、先頭が NUL の <code>\0tmp/.mozc.&lt;key&gt;.session</code> に接続します。Linux の抽象 Unix ソケットなので、ファイルシステム上の /tmp を探してもこの名前のファイルはありません。</li>
+<li><code>SO_PEERCRED</code> で相手のユーザー ID が自分と一致するか確認し、直列化した Input を送ります。</li>
+<li><code>shutdown(SHUT_WR)</code> で送信側だけを閉じて要求の終端を示し、応答を末尾まで読んで Output に復元します。ソケットのタイムアウト設定は 0.4 秒です。</li>
+</ol>
+<p>キー処理中に通信例外が起きると、エンジンは候補と未確定表示を消し、接続エラーを表示します。セッションを破棄し、次のキー処理で作り直します。この接続方法は Linux 版 Mozc の内部仕様に依存します。</p>
+</details>
+<h2 id="async">AI 仲介サービスの通信</h2>
+<p>Mozc への問い合わせでは、キー処理の途中で応答を待ちます。AI 生成には数秒かかることがあるので、<code>send</code> が別の作業スレッドを起動し、入力側は Esc などの次の操作を受け付けます。</p>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 354 480" role="img" aria-labelledby="jobtitle jobdesc" font-size="16" text-anchor="middle">
+<title id="jobtitle">Skill の実行中も取り消しを受け付ける仕組み</title><desc id="jobdesc">図 6　Skill の提案が届くまで。上から下へ時間が進み、横の実線は要求、破線は応答です。左列の通信は別スレッドが担当します。待機中に Esc が押されると管理番号が変わるため、遅れて届いた提案は表示しません。</desc>
+<defs><marker id="jobtip" markerWidth="7" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0 0L7 4L0 8Z"/></marker></defs>
+<rect x="1" y="4" width="102" height="38" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="52" y="29" font-weight="700">engine.py</text>
+<path d="M52 42V468" stroke="black" stroke-dasharray="3 5"/><rect x="123" y="4" width="108" height="38" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="177" y="29" font-weight="700">service.py</text>
+<path d="M177 42V468" stroke="black" stroke-dasharray="3 5"/><rect x="263" y="4" width="90" height="38" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="308" y="29" font-weight="700">AI API</text>
+<path d="M308 42V468" stroke="black" stroke-dasharray="3 5"/><text x="114" y="94" font-weight="400">JSON ＋ 改行</text>
+<path d="M52 106H177" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#jobtip)"/>
+<text x="242" y="208" font-weight="400">HTTPS POST</text>
+<path d="M177 220H308" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#jobtip)"/>
+<text x="242" y="272" font-weight="400">生成結果</text>
+<path d="M308 284H177" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#jobtip)" stroke-dasharray="5 4"/>
+<text x="114" y="336" font-weight="400">JSON 応答</text>
+<path d="M177 348H52" stroke="black" stroke-width="1.5" fill="none" marker-end="url(#jobtip)" stroke-dasharray="5 4"/>
+<rect x="95" y="129" width="164" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="177" y="156" font-weight="700">指示書を読む</text>
+<rect x="2" y="192" width="100" height="48" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="52" y="222" font-weight="700">Esc 受付</text>
+<rect x="2" y="372" width="208" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="106" y="399" font-weight="700">GLib.idle_add</text>
+<rect x="2" y="432" width="208" height="42" rx="7" fill="white" stroke="black" stroke-width="1.4"/><text x="106" y="459" font-weight="700">番号照合後に表示</text>
+</svg>
+</div>
+<figcaption>図 6　Skill の提案が届くまで。上から下へ時間が進み、横の実線は要求、破線は応答です。左列の通信は別スレッドが担当します。待機中に Esc が押されると管理番号が変わるため、遅れて届いた提案は表示しません。</figcaption>
+</figure>
+<p>接続先は <code>$XDG_RUNTIME_DIR/agentic-ime-v2.sock</code> です。ここでは JSON というテキスト形式で要求を 1 行送り、末尾の改行で区切ります。<code>service.py</code> は 1 行を読み、外部 API から得た結果を JSON で返して接続を閉じます。受信側は <code>GLib.idle_add</code> で画面更新をメインのイベント処理に戻します。</p>
+<p>たとえば Skill の場合、この端末内の要求に含めるのは処理種別、登録した Skill の識別子、入力文などです。選択文ならその印も付けます。指示書の本文を読み、外部 API 向けの依頼を組み立てるのは仲介サービスです。</p>
+<details>
+<summary>通信仕様の確認先</summary>
+<p>IBus の引数と通知名は、この環境の <code>libibus-1.0.so.5</code> に含まれる D-Bus インターフェース定義で確認しました。Mozc は <code>protocol/commands_pb2.py</code> と <code>ipc/ipc_pb2.py</code>、接続処理は <code>mozc.py</code> の <code>Session.call</code>、AI 側は <code>common.py</code>、<code>engine.py</code> の <code>send</code> と <code>service.py</code> の <code>handle</code> が対応します。</p>
+</details>
+<h2 id="example">会議の欠席を丁寧に伝える</h2>
+<p>未確定のまま「あしたかいぎでれないごめん」と入力したとします。ここでは文体を指定するため、メニューを使います。</p>
+<ol>
+<li><strong>Ctrl+Shift+Space</strong> でメニューを開きます。ここではまだ文章を送りません。</li>
+<li><strong>2</strong> で「丁寧な文章」を選ぶと、生成が始まります。</li>
+<li>たとえば「申し訳ありませんが、明日の会議には出席できません。」と表示されます。これは説明用の例で、実際の出力はモデルによって変わります。</li>
+<li><strong>Enter または Tab</strong> で提案を確定します。<strong>Esc</strong> なら元の未確定文字に戻り、続きを編集できます。</li>
+</ol>
+<details open>
+<summary>すでに送信前の下書きに書き込んだ文なら？</summary>
+<p>対象の文を選択して同じ操作をします。提案は候補欄に表示され、原文は選択したまま残ります。Enter を押すと、IME は選択が依頼時と同じかを再確認し、提案を一度だけアプリに渡します。選択文の置換に Tab は使えません。</p>
+<p>IME はクリップボードを使いません。アプリが選択情報を通知しなければ再変換できず、置換に対応していない場合は提案が追加で挿入されることがあります。</p>
+</details>
+<h2 id="skills">Skills で投稿案を作る・評価する</h2>
+<p>「週末に日本語入力の試作を公開した」というメモから投稿案を作る場合と、書き上げた投稿を評価する場合を比べてみましょう。初期登録の <code>sns-check</code> では、同じ指示書を使いながら、メニューで選んだ目的に合わせて AI に求める答えと表示先を変えます。</p>
+<figure class="mb-figure">
+<div class="mb-figure-frame">
+<svg viewBox="0 0 340 364" role="img" aria-labelledby="skt skd">
+<title id="skt">Skill の材料と結果の行き先</title>
+<desc id="skd">入力文と編集基準を組み合わせて AI に送り、出力形式に応じて本文かレポートの一方を表示する。</desc>
+<defs><marker id="ska" viewBox="0 0 8 8" refX="8" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L8 4L0 8Z"/></marker></defs>
+<path d="M81 70V100" stroke="black" stroke-width="1.6" fill="none" marker-end="url(#ska)"/>
+<path d="M259 70V100" stroke="black" stroke-width="1.6" fill="none" marker-end="url(#ska)"/>
+<path d="M170 166V196" stroke="black" stroke-width="1.6" fill="none" marker-end="url(#ska)"/>
+<path d="M81 262V292" stroke="black" stroke-width="1.6" fill="none" marker-end="url(#ska)"/>
+<path d="M259 262V292" stroke="black" stroke-width="1.6" fill="none" marker-end="url(#ska)"/>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="4" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="81" y="30" font-weight="bold">入力欄</text>
+<text x="81" y="54">未確定文か選択文</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="182" y="4" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="259" y="30" font-weight="bold">SKILL.md</text>
+<text x="259" y="54">文章の編集基準</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="100" width="332" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="170" y="126" font-weight="bold">service.py と skills.py</text>
+<text x="170" y="150">登録された出力形式に合わせて依頼</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="196" width="332" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="170" y="222" font-weight="bold">外部の AI API</text>
+<text x="170" y="246">対象の文を編集・評価して返す</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="4" y="292" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="81" y="318" font-weight="bold">作成・添削</text>
+<text x="81" y="342">入力欄で採用</text>
+</g>
+<g text-anchor="middle" font-size="16">
+<rect x="182" y="292" width="154" height="66" rx="9" stroke="black" stroke-width="1.4" fill="white"/>
+<text x="259" y="318" font-weight="bold">評価</text>
+<text x="259" y="342">別画面で読む</text>
+</g>
+</svg>
+</div>
+<figcaption>図 7　矢印は文章の流れです。下段は出力先の選択肢で、実際には仲介サービスと入力エンジンが応答を処理して片方を表示します。skills.py、service.py、engine.py に基づきます。</figcaption>
+</figure>
+<h3>投稿案を入力する場合</h3>
+<p>メモを選択して <strong>Ctrl+Alt+X</strong> を押すと、「X投稿作成」を直接呼び出せます。提案を読んで Enter を押せば選択文を置き換え、Esc なら元のメモを残します。すでに投稿案があるときは Ctrl+Shift+Space のメニューで「SNS投稿添削」を選べます。どちらも投稿先への送信は行いません。</p>
+<h3>原文を残して評価だけを読む場合</h3>
+<p>投稿案を選択して Ctrl+Shift+Space を押し、「Skills」から「SNS投稿評価」を選びます。入力エンジンは評価文を <code>report.py</code> に渡し、別ウィンドウで開きます。画面が切り替わると未確定文字が解除される場合があるため、残したい下書きは先に確定して選択すると安心です。</p>
+<details open>
+<summary>設定に保存するものと、実行時に読み込むもの</summary>
+<p>初回に <code>sns-check/SKILL.md</code> が所定の場所にあれば、この 3 項目が有効になります。独自の指示書は設定画面の「Skills」で追加できます。UTF-8 の通常ファイルで、名前は <code>SKILL.md</code>、上限は 64 KiB です。</p>
+<p>表示名、ファイルの場所、出力形式、有効状態、ショートカットは <code>~/.config/agentic-ime/skills.json</code> に保存します。実行のたびに仲介サービスが有効な項目を確認し、元ファイルから先頭の設定欄を除いた本文を読み直します。そのため、指示書の編集は次回の依頼に反映されます。</p>
+<p>この IME は指示書を文章の編集基準として扱います。指示書に別の資料やスクリプトが記載されていても、自動で取得したり実行したりしません。</p>
+</details>
+<h2 id="limits">外部に送る範囲と取り消しの限界</h2>
+<p>通常変換は端末内で完結します。ただし、自動補完を有効にすると、Mozc で確定した後に別の依頼が発生します。</p>
+<table>
+<thead><tr><th>操作</th><th>AI に渡す本文</th></tr></thead>
+<tbody>
+<tr><th class="mb-rowlabel" scope="row">通常変換</th><td>変換のための送信はありません。</td></tr>
+<tr><th class="mb-rowlabel" scope="row">手動変換</th><td>未確定文字は最大 150 文字、選択文は最大 2,000 文字。選択外の文章や Mozc の候補は含めません。</td></tr>
+<tr><th class="mb-rowlabel" scope="row">Skills</th><td>対象の文章に加え、指示書の本文と出力条件も送ります。外部に共有できる指示書だけを登録してください。</td></tr>
+<tr><th class="mb-rowlabel" scope="row">自動補完</th><td>有効な間に IME が保持した直近の確定文を最大 150 文字送り、続きを提案します。</td></tr>
+</tbody></table>
+<p>自動補完は Ctrl+Alt+A で切り替えます。識別できるアプリでは事前に設定画面の許可リストへ登録します。続きは Tab で採用し、Esc で破棄できます。</p>
+<p><strong>Esc を押しても、すでに送った文章は回収できません。</strong> IBus が機密欄と通知した場合、IME は AI 変換を拒否します。通常の入力欄でも、機密情報を含む文章には手動変換を使わず、自動補完もオフにしてください。</p>
+<details>
+<summary>実装を読むときの手がかり</summary>
+<p>以下の実装ファイルは <code>agentic_ime/</code> にあります。ルート直下の同名ファイルは起動用です。</p>
+<p><code>engine.py</code> の <code>process</code> がキー操作を振り分けます。通常入力は <code>mozc.py</code> とのやりとりと <code>render</code>、手動変換は <code>begin_target</code>、<code>generate</code>、<code>accept</code> の順に追えます。外部への依頼は <code>service.py</code> の <code>predict</code>、操作条件は <code>README.md</code> にあります。</p>
+</details>
+</main>
+</div>
+<footer class="mb-footer">Agentic IME　/　日本語入力の仕組み</footer>
+</div>
+</body>
+</html>
