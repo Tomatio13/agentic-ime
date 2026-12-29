@@ -20,6 +20,166 @@ from unittest.mock import patch
 
 
 class Test(unittest.TestCase):
+    def test_protection(self):
+        for token in (
+            "Bearer token",
+            "ghp_abcdefghijkl",
+            "https://user:pass@example.com",
+            "API_KEY=abc",
+            "-----BEGIN PRIVATE KEY-----",
+        ):
+            self.assertTrue(s.guards.sensitive(token))
+        for token in (
+            "12",
+            "v1.2.3",
+            "GitHub",
+            "test.py",
+            "😊",
+            "https://example.com/path",
+        ):
+            self.assertTrue(s.guards.preserves(token + "です", token + "です。"))
+            self.assertFalse(s.guards.preserves(token + "です", "別です"))
+        self.assertFalse(s.guards.preserves("明日", "明日12時"))
+
+    def test_context_service(self):
+        async def run():
+            sent = []
+
+            def mock(req):
+                sent.append(
+                    json.loads(json.loads(req.content)["messages"][1]["content"])
+                )
+                return s.httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"message": {"content": json.dumps({"text": "クラス"})}}
+                        ]
+                    },
+                )
+
+            async with s.httpx.AsyncClient(
+                transport=s.httpx.MockTransport(mock)
+            ) as client:
+                cfg = s.settings()
+                with (
+                    patch.object(s, "settings", return_value=cfg),
+                    patch.object(s, "api_token", return_value="mock"),
+                ):
+                    q = dict(
+                        task="generate",
+                        mode="precise",
+                        input="くらす",
+                        context="あ" * 90,
+                    )
+                    await s.predict(client, q)
+                    self.assertNotIn("context", sent[-1])
+                    cfg["use_context"] = True
+                    self.assertEqual((await s.predict(client, q))["value"], "クラス")
+                    self.assertEqual(sent[-1]["context"], "あ" * 80)
+                    self.assertIn(
+                        "error", await s.predict(client, q | dict(input="12"))
+                    )
+                    for blocked in (
+                        q | dict(context="password=abc"),
+                        q | dict(input="Bearer abc"),
+                        dict(task="completion", context="password=xyz"),
+                    ):
+                        self.assertIn("error", await s.predict(client, blocked))
+                    with patch.object(s, "manual_pending", 1):
+                        self.assertTrue(
+                            (
+                                await s.predict(
+                                    client,
+                                    dict(
+                                        task="completion",
+                                        session_id="a" * 32,
+                                        context="abc",
+                                    ),
+                                )
+                            )["skipped"]
+                        )
+                    self.assertEqual(len(sent), 3)
+
+        asyncio.run(run())
+
+    def test_repeat(self):
+        e.B.init()
+        from gi.repository import Gio
+
+        a = e.Engine(
+            connection=Gio.bus_get_sync(Gio.BusType.SESSION), object_path="/repeat"
+        )
+        a.do_focus_in()
+        with (
+            patch.object(e, "send") as send,
+            patch.object(e, "count"),
+            patch.object(e, "settings", return_value=a.cfg),
+        ):
+            a.process(ord("a"), 0)
+            a.active = True
+            a.remember("Bearer " + "a" * 200)
+            self.assertEqual(a.context, "")
+            a.context = "い" * 100
+            a.cfg["use_context"] = True
+            a.process(32, 4)
+            a.process(32, 4)
+            send.assert_called_once()
+            q, receive = send.call_args.args
+            self.assertEqual(q["context"], "い" * 80)
+            receive({"value": "亜"})
+            a.process(e.B.KEY_Escape, 0)
+            a.process(32, 4)
+            send.assert_called_once()
+            self.assertEqual(a.preview_text, "亜")
+            a.process(e.B.KEY_Escape, 0)
+            a.process(32, 5)
+            a.select_menu(list(a.choices).index("precise"))
+            self.assertEqual(send.call_args.args[0]["mode"], "precise")
+            a.do_focus_out_id()
+            self.assertIsNone(a.last_preview)
+
+    def test_timing(self):
+        from gi.repository import Gio
+
+        e.B.init()
+        a = e.Engine(
+            connection=Gio.bus_get_sync(Gio.BusType.SESSION), object_path="/timing"
+        )
+        a.do_focus_in_id("/x", "test")
+        totals = e.timing.Totals()
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(e.timing, "root", Path(folder)),
+            patch.object(e.timing, "totals", totals),
+            patch.object(e, "settings", return_value=a.cfg),
+            patch.object(e, "send") as send,
+            patch.object(e, "count"),
+            patch.object(e.timing, "now_ms", side_effect=[0, 200, 1200, 1201, 2001]),
+        ):
+            a.process(ord("a"), 0)
+            self.assertIsNone(a.metrics.start)
+            a.cfg["timing"] = True
+            a.process(ord("i"), 0)
+            a.process(ord("u"), 0)
+            send.assert_not_called()
+            a.process(32, 4)
+            send.assert_called_once()
+            send.call_args.args[1]({"value": "秘密"})
+            totals.flush()
+            totals.writer.join()
+            raw = (Path(folder) / "timing.json").read_text()
+            self.assertNotIn("秘密", raw)
+            data = json.loads(raw)
+            self.assertEqual(data["gap_ms"], 1000)
+            self.assertEqual(data["samples"], 1)
+            rows = data["delays"]
+            self.assertEqual(rows["100"]["unused"], 1)
+            self.assertEqual(rows["200"]["pauses"], 1)
+            self.assertEqual(rows["200"]["ready_pct"], 100)
+            self.assertEqual(rows["300"]["mean_wait_ms"], 100)
+            self.assertEqual(rows["500"]["mean_wait_ms"], 300)
+
     def test_shift_space(self):
         e.B.init()
         from gi.repository import Gio

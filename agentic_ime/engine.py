@@ -1,4 +1,4 @@
-from agentic_ime import skills
+from agentic_ime import guards, skills, timing
 import hashlib
 import subprocess
 import sys
@@ -109,6 +109,7 @@ class Engine(B.Engine):
         self.safe = False
         self.direct = False
         self.mode_timer = None
+        self.metrics = timing.Timing()
         self.serial = 0
         self.pending = None
         self.timer = None
@@ -132,9 +133,13 @@ class Engine(B.Engine):
         self.preview_text = ""
         self.menu = None
         self.generating = False
+        self.pending_mode = None
         self.tail = ""
 
     def clear(self):
+        self.last_preview = None
+        if self.metrics.start is not None:
+            self.metrics.change(False)
         self.cancel()
         self.active = False
         self.session_id = None
@@ -282,6 +287,11 @@ class Engine(B.Engine):
             bool(msg or self.active),
         )
 
+    def remember(self, value):
+        combined = self.context + value
+        # Check before truncation can remove a credential prefix.
+        self.context = "" if guards.sensitive(combined) else combined[-150:]
+
     def schedule(self, task):
         if not self.active or not self.cfg["completion"]:
             return
@@ -294,6 +304,9 @@ class Engine(B.Engine):
             self.pending = None
             if "error" in data:
                 self.aux(data["error"])
+                return
+            if data.get("skipped"):
+                self.aux()
                 return
             self.tail = data["value"]
             self.aux()
@@ -310,7 +323,7 @@ class Engine(B.Engine):
     def show_menu(self, index, submenu=False):
         if self.menu is None:
             self.skill_items = skills.enabled()
-            self.choices = {k: v[0] for k, v in MODES.items()}
+            self.choices = {k: v[0] for k, v in MODES.items() if k != "precise"}
             if self.target:
                 self.choices["smart"] = "AI再変換"
             for key in ("skill/x", "skill/edit"):
@@ -318,6 +331,7 @@ class Engine(B.Engine):
                     self.choices[key] = self.skill_items[key]["label"]
             if self.skill_items:
                 self.choices["more"] = "Skills  ›"
+            self.choices["precise"] = MODES["precise"][0]
         if submenu:
             self.choices = {k: v["label"] for k, v in self.skill_items.items()}
         self.menu = index % len(self.choices)
@@ -350,7 +364,7 @@ class Engine(B.Engine):
 
         threading.Thread(target=show, daemon=True).start()
 
-    def generate(self, mode):
+    def generate(self, mode, gap=None):
         target = self.target
         self.cancel()
         self.hide_lookup_table()
@@ -366,6 +380,7 @@ class Engine(B.Engine):
             return
         serial = self.serial
         self.generating = True
+        self.pending_mode = mode
         skill = mode.startswith("skill/")
         label = self.skill_items[mode]["label"] if skill else MODES[mode][0]
         self.aux("✦ " + label + "中… · Esc 取消")
@@ -386,6 +401,10 @@ class Engine(B.Engine):
                 self.aux("評価レポートを別画面で表示")
                 self.open_report(data["value"])
                 return
+            if gap is not None:
+                timing.totals.success(gap, timing.now_ms() - sent)
+            if key and not cached:
+                self.last_preview = (key, time.monotonic() + 10, data["value"])
             self.preview_text = data["value"]
             if target:
                 self.show_selection_preview()
@@ -400,6 +419,32 @@ class Engine(B.Engine):
         request = dict(task="skill" if skill else "generate", mode=mode, input=self.pre)
         if target:
             request.update(selection=True, input=target[0])
+        elif (
+            self.active
+            and self.cfg["use_context"]
+            and mode in ("smart", "precise")
+            and self.context
+        ):
+            request["context"] = self.context[-80:]
+        key = (
+            None
+            if target or skill
+            else (
+                self.cfg["model"],
+                self.cfg["base_url"],
+                mode,
+                self.pre,
+                request.get("context"),
+            )
+        )
+        cached = self.last_preview
+        if key and cached and cached[0] == key and time.monotonic() < cached[1]:
+            gap = None
+            receive({"value": cached[2]})
+            return
+        cached = None
+        if gap is not None:
+            sent = timing.now_ms()
         self.pending = send(request, receive)
 
     def dismiss(self):
@@ -410,6 +455,7 @@ class Engine(B.Engine):
         self.aux()
 
     def accept(self):
+        self.last_preview = None
         value = self.preview_text
         if self.target:
             if not self.safe or self.selection != self.target:
@@ -425,21 +471,31 @@ class Engine(B.Engine):
             count("inserted")
             return
         self.session.command(C.RESET_CONTEXT)
+        if self.metrics.start is not None:
+            self.metrics.change(False)
         self.cancel()
         self.pre = ""
         self.hide_preedit_text()
         self.commit_text(text(value))
         if self.active:
-            self.context = (self.context + value)[-150:]
+            self.remember(value)
         self.aux()
         count("inserted")
 
     def render(self, o):
-        self.pre = "".join(x.value for x in o.preedit.segment)
+        pre = "".join(x.value for x in o.preedit.segment)
+        if self.cfg["timing"] and (pre != self.pre or self.rows):
+            self.metrics.change(
+                self.safe
+                and self.cfg["generation"]
+                and not self.rows
+                and 0 < len(pre) <= 150
+            )
+        self.pre = pre
         if o.result.value:
             self.commit_text(text(o.result.value))
             if self.active:
-                self.context = (self.context + o.result.value)[-150:]
+                self.remember(o.result.value)
         self.original_cursor = o.preedit.cursor
         p = text(self.pre)
         if self.pre:
@@ -456,7 +512,7 @@ class Engine(B.Engine):
             self.hide_lookup_table()
         self.aux()
         if not self.pre:
-            if o.result.value:
+            if o.result.value and self.context:
                 self.schedule("completion")
 
     def choose(self, pos):
@@ -561,6 +617,13 @@ class Engine(B.Engine):
         ):
             self.accept()
             return True
+        if (
+            key == B.KEY_space
+            and mods == 4
+            and self.generating
+            and self.pending_mode == "smart"
+        ):
+            return True
         if self.menu is not None or self.generating or self.preview_text:
             self.dismiss()
             if key == B.KEY_Escape:
@@ -573,7 +636,10 @@ class Engine(B.Engine):
             if mods == 5:
                 self.show_menu(0)
             else:
-                self.generate("smart")
+                gap = None
+                if self.cfg["timing"] and not self.target and len(self.pre) <= 150:
+                    gap = self.metrics.change(False, converted=True)
+                self.generate("smart", gap)
             return True
         if (self.pre or self.selection) and not self.rows and mods & 12:
             for mode, item in skills.enabled().items():
@@ -647,6 +713,7 @@ class Engine(B.Engine):
             else:
                 self.aux("AI OFF")
             return True
+        self.last_preview = None
         tail = self.tail
         self.selection = None
         self.cancel()
@@ -656,7 +723,7 @@ class Engine(B.Engine):
             return False
         if tail and key == B.KEY_Tab and not mods:
             self.commit_text(text(tail))
-            self.context = (self.context + tail)[-150:]
+            self.remember(tail)
             count("accepted")
             return True
         if tail and key == B.KEY_Escape:
@@ -694,4 +761,5 @@ def main():
     factory.add_engine("agentic-ime", Engine.__gtype__)
     bus.request_name("org.freedesktop.IBus.Agentic", 0)
     bus.connect("disconnected", lambda *_: B.quit())
+    GLib.timeout_add_seconds(60, timing.totals.flush)
     B.main()
