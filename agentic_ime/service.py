@@ -1,4 +1,4 @@
-from agentic_ime import skills, guards, local_rank, mitsume
+from agentic_ime import skills, guards, local_rank, mitsume, terms
 import fcntl
 import socket
 import uuid
@@ -51,13 +51,16 @@ def record(event, n=1):
     )
 
 
-def preview(keys):
+def preview(keys, *, protect=False):
     s = Session()
     try:
         for k in keys:
             s.key(K(**k))
         o = s.key(K(special_key=K.SPACE))
-        return [c.value for c in o.all_candidate_words.candidates[:10]]
+        rows = o.all_candidate_words.candidates
+        if protect and terms.registered(rows) is not None:
+            return []
+        return [c.value for c in rows[:10]]
     finally:
         s.call(I.DELETE_SESSION)
 
@@ -124,7 +127,9 @@ async def predict(client, q):
             or guards.sensitive(context)
         ):
             return {"skipped": True}
-        rows = await asyncio.to_thread(preview, [dict(key_code=ord(c)) for c in word])
+        rows = await asyncio.to_thread(
+            preview, [dict(key_code=ord(c)) for c in word], protect=True
+        )
         if len(rows) < 2 or any(guards.sensitive(v) for v in rows):
             return {"skipped": True}
         try:

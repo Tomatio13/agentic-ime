@@ -20,6 +20,118 @@ from unittest.mock import patch
 
 
 class Test(unittest.TestCase):
+    def test_tech_terms(self):
+        e.B.init()
+        from gi.repository import Gio
+
+        a = e.Engine(
+            connection=Gio.bus_get_sync(Gio.BusType.SESSION), object_path="/terms"
+        )
+        a.do_focus_in()
+        with (
+            patch.object(a, "commit_text") as commit,
+            patch.object(e, "send") as send,
+            patch.object(a, "update_lookup_table") as table,
+        ):
+            for word, expected in (
+                ("gittohabu", "GitHub"),
+                ("ku-banetesu", "Kubernetes"),
+                ("posugure", "PostgreSQL"),
+                ("paison", "Python"),
+                ("taipusukuriputo", "TypeScript"),
+            ):
+                a.do_reset()
+                for c in word:
+                    a.process(ord(c), 0)
+                original = a.pre
+                a.process(32, 0)
+                self.assertEqual(a.pre, expected)
+                self.assertIn(
+                    "技術用語", table.call_args.args[0].get_candidate(a.pos).get_text()
+                )
+                a.process(e.B.KEY_Escape, 0)
+                self.assertEqual(a.pre, original)
+                a.process(32, 0)
+                pos = a.pos
+                a.process(32, 0)
+                self.assertNotEqual(a.pre, expected)
+                a.process(e.B.KEY_Up, 0)
+                self.assertEqual(a.pos, pos)
+                self.assertEqual(a.pre, expected)
+                a.process(e.B.KEY_Return, 0)
+                self.assertEqual(commit.call_args.args[0].get_text(), expected)
+                self.assertFalse(a.pre)
+            self.assertEqual(commit.call_count, 5)
+            a.do_reset()
+            for c in "posugure ":
+                a.process(ord(c), 0)
+            a.process(ord("a"), 0)
+            self.assertEqual(commit.call_args.args[0].get_text(), "PostgreSQL")
+            self.assertEqual(a.pre, "あ")
+            for extra, enabled in (("de", True), ("", False)):
+                a.do_reset()
+                a.cfg["tech_terms"] = enabled
+                for c in "posugure" + extra + " ":
+                    a.process(ord(c), 0)
+                self.assertIsNone(a.tech_candidate)
+            send.assert_not_called()
+
+    def test_registered_word(self):
+        from protocol.user_dictionary_storage_pb2 import (
+            UserDictionaryStorage,
+            UserDictionary,
+        )
+        from gi.repository import Gio
+
+        e.B.init()
+        with (
+            tempfile.TemporaryDirectory(dir=".build") as folder,
+            patch.dict(
+                os.environ,
+                XDG_CONFIG_HOME=str(Path(folder).resolve()),
+                HOME=str(Path(folder).resolve()),
+            ),
+        ):
+            directory = Path(folder) / "mozc"
+            directory.mkdir()
+            storage = UserDictionaryStorage()
+            dictionary = storage.dictionaries.add(name="test", id=55)
+            for k, v in [("かく", "私専用"), ("ぎっとはぶ", "私のGitHub")]:
+                dictionary.entries.add(key=k, value=v, pos=UserDictionary.NOUN)
+            (directory / "user_dictionary.db").write_bytes(storage.SerializeToString())
+            a = e.Engine(
+                connection=Gio.bus_get_sync(Gio.BusType.SESSION),
+                object_path="/registered",
+            )
+            try:
+                a.do_focus_in()
+                a.cfg["local_rank"] = True
+                with (
+                    patch.object(a, "commit_text") as commit,
+                    patch.object(e, "send") as send,
+                ):
+                    for word, value in [
+                        ("kaku", "私専用"),
+                        ("gittohabu", "私のGitHub"),
+                    ]:
+                        a.do_reset()
+                        keys = [dict(key_code=ord(c)) for c in word]
+                        self.assertEqual(s.preview(keys, protect=True), [])
+                        for c in word:
+                            a.process(ord(c), 0)
+                        a.local_result = dict(rows=["書く", "描く"], index=1)
+                        a.process(32, 0)
+                        self.assertEqual(a.pre, value)
+                        self.assertIsNone(a.local_index)
+                        self.assertIsNone(a.tech_candidate)
+                        a.process(e.B.KEY_Return, 0)
+                        self.assertEqual(commit.call_args.args[0].get_text(), value)
+                    send.assert_not_called()
+            finally:
+                a.session.call(s.I.SHUTDOWN)
+                if hasattr(a.session, "process"):
+                    a.session.process.wait(timeout=3)
+
     def test_protection(self):
         for token in (
             "Bearer token",

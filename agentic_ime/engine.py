@@ -1,4 +1,4 @@
-from agentic_ime import adoption, guards, skills, timing
+from agentic_ime import adoption, guards, skills, timing, terms
 import hashlib
 import subprocess
 import sys
@@ -10,6 +10,7 @@ import socket
 import threading
 
 import gi
+from protocol.candidates_pb2 import CandidateWord, USER_DICTIONARY
 
 gi.require_version("IBus", "1.0")
 gi.require_version("Gtk", "4.0")
@@ -147,6 +148,7 @@ class Engine(B.Engine):
         self.session_id = None
         self.context = ""
         self.rows = []
+        self.tech_candidate = None
         self.local_index = None
         self.measured_model = None
         self.pos = 0
@@ -308,6 +310,7 @@ class Engine(B.Engine):
         if not (
             self.local_enabled()
             and self.context
+            and not (self.cfg["tech_terms"] and self.pre in terms.TECH)
             and 2 <= len(self.roman) <= 32
             and self.pre
             and all("ぁ" <= c <= "ん" for c in self.pre)
@@ -544,21 +547,53 @@ class Engine(B.Engine):
                 B.AttrType.UNDERLINE, B.AttrUnderline.SINGLE, 0, len(self.pre)
             )
         self.update_preedit_text(p, o.preedit.cursor, bool(self.pre))
+        self.display_rows()
+        self.aux()
+        if not self.pre and o.result.value and self.context:
+            self.schedule("completion")
+
+    def display_rows(self):
         if self.rows:
             table = B.LookupTable.new(9, self.pos, True, True)
             for i, c in enumerate(self.rows):
                 label = "  ✦ ローカル候補" if i == self.local_index else ""
+                if USER_DICTIONARY in c.attributes:
+                    label = "  ユーザー辞書"
+                elif c is self.tech_candidate:
+                    label = "  技術用語"
                 table.append_candidate(text(c.value + label))
             self.update_lookup_table(table, True)
         else:
             self.hide_lookup_table()
-        self.aux()
-        if not self.pre:
-            if o.result.value and self.context:
-                self.schedule("completion")
+
+    def synthetic_selected(self):
+        return (
+            self.tech_candidate is not None
+            and self.rows[self.pos] is self.tech_candidate
+            and not self.tech_candidate.HasField("id")
+        )
+
+    def commit_tech(self):
+        value = self.tech_candidate.value
+        self.session.command(C.RESET_CONTEXT)
+        self.rows = []
+        self.tech_candidate = None
+        self.pre = ""
+        self.hide_lookup_table()
+        self.hide_preedit_text()
+        self.commit_text(text(value))
+        if self.active or self.local_enabled():
+            self.remember(value)
 
     def choose(self, pos):
         self.pos = pos % len(self.rows)
+        if self.synthetic_selected():
+            # The synthetic surface covers the whole reading, even if Mozc split it.
+            self.pre = self.tech_candidate.value
+            self.update_preedit_text(text(self.pre), len(self.pre), True)
+            self.display_rows()
+            self.aux("技術用語 · Enter 確定 · Space 次候補")
+            return
         self.render(
             self.session.command(C.HIGHLIGHT_CANDIDATE, id=self.rows[self.pos].id)
         )
@@ -775,11 +810,18 @@ class Engine(B.Engine):
         if self.rows and sk in (K.SPACE, K.DOWN, K.UP):
             self.choose(self.pos + (-1 if sk == K.UP or sk == K.SPACE and mods else 1))
             return True
+        if self.synthetic_selected() and (
+            key in (B.KEY_Return, B.KEY_KP_Enter) or 33 <= key <= 126
+        ):
+            self.commit_tech()
+            if key in (B.KEY_Return, B.KEY_KP_Enter):
+                return True
         model = self.measured_model
         self.measured_model = None
         previous = self.rows
         recommendation = self.local_index
         self.rows = []
+        self.tech_candidate = None
         self.local_index = None
         if sk:
             event = dict(special_key=sk, modifier_keys=[K.SHIFT] if mods else [])
@@ -816,6 +858,32 @@ class Engine(B.Engine):
         if sk == K.SPACE and o.all_candidate_words.candidates:
             self.rows = list(o.all_candidate_words.candidates)
             self.pos = 0
+            user = terms.registered(self.rows)
+            if user is not None and self.safe and not mods:
+                if user:
+                    self.choose(user)
+                else:
+                    self.render(o)
+                return True
+            term = (
+                terms.TECH.get(
+                    "".join(segment.key for segment in o.preedit.segment) or self.pre
+                )
+                if self.safe and not mods and self.cfg["tech_terms"]
+                else None
+            )
+            if term:
+                candidate = (
+                    next((c for c in self.rows if c.value == term), None)
+                    if len(o.preedit.segment) == 1
+                    else None
+                )
+                if candidate is None:
+                    candidate = CandidateWord(value=term)
+                    self.rows.insert(0, candidate)
+                self.tech_candidate = candidate
+                self.choose(self.rows.index(candidate))
+                return True
             if local_result and not mods and self.local_enabled():
                 # Mozc history can reorder the live list relative to the preview.
                 # Use the live candidate ID only for a unique surface match.

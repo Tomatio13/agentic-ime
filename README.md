@@ -44,7 +44,7 @@ Ubuntu の GTK 入力欄で撮影した実際の画面です。「X投稿作成�
 | キー | 動作 |
 | --- | --- |
 | <kbd>Shift</kbd> + <kbd>Space</kbd> | 日本語入力と直接入力を切り替える。Mozc の候補一覧では前の候補に移動 |
-| <kbd>Space</kbd> | Mozc でかな漢字変換 |
+| <kbd>Space</kbd> | Mozc でかな漢字変換。[ユーザー辞書と技術用語を優先](docs/usage.md#space-と辞書の優先順位) |
 | <kbd>Ctrl</kbd> + <kbd>Space</kbd> | 未確定文字または選択文を AI で変換 |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> | 変換メニューを開く。開くだけでは送信しない |
 | <kbd>Enter</kbd> / <kbd>Esc</kbd> | AI 提案を採用 / 取り消し |

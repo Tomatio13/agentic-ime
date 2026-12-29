@@ -23,6 +23,7 @@ defaults = dict(
     local_rank=False,
     local_model="nano",
     measure_local=True,
+    tech_terms=True,
 )
 
 
