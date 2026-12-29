@@ -1,4 +1,4 @@
-from agentic_ime import skills, guards
+from agentic_ime import skills, guards, local_rank, mitsume
 import fcntl
 import socket
 import uuid
@@ -26,6 +26,7 @@ from agentic_ime.common import (
 from agentic_ime.usage import Monthly, measure, meters, USAGE_URL
 from agentic_ime.mozc import I, K, Session
 
+worker = mitsume.Worker()
 monthly = Monthly()
 inflight = 0
 manual_pending = 0
@@ -109,7 +110,47 @@ async def predict(client, q):
     ):
         record(q["event"])
         return {}
+    # Omit task on the wire so older daemons reject this before any API call.
+    if q.get("local_rank") is True:
+        word, context = q["word"], q["context"]
+        if (
+            not cfg["local_rank"]
+            or (q.get("pipe_only") and cfg["local_model"] not in ("nano", "medium"))
+            or manual_pending
+            or not word.isascii()
+            or not word.isalpha()
+            or not 2 <= len(word) <= 32
+            or not 0 < len(context) <= 32
+            or guards.sensitive(context)
+        ):
+            return {"skipped": True}
+        rows = await asyncio.to_thread(preview, [dict(key_code=ord(c)) for c in word])
+        if len(rows) < 2 or any(guards.sensitive(v) for v in rows):
+            return {"skipped": True}
+        try:
+            model = cfg["local_model"]
+            if model == "lfm3":
+                index = await asyncio.wait_for(
+                    local_rank.pick(client, 18843, context, rows), 1.2
+                )
+            else:
+                index = await worker.rank(model, context, rows)
+                if index is None:
+                    return {"skipped": True}
+        except (
+            OSError,
+            TimeoutError,
+            httpx.HTTPError,
+            ValueError,
+            KeyError,
+            IndexError,
+            TypeError,
+        ):
+            return {"skipped": True}
+        return {"rows": rows, "index": index, "model": model}
     task = q["task"]
+    if task not in ("rerank", "completion", "generate", "skill"):
+        raise ValueError
     mode = q.get("mode")
     if task == "generate" and not cfg["generation"]:
         return {"error": "手動AI変換が無効です"}

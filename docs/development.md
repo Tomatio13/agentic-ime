@@ -38,3 +38,35 @@ env -u DISPLAY -u WAYLAND_DISPLAY dbus-run-session -- .venv/bin/python -m unitte
 - `.build/` は取得したソース、IBus 登録 XML、systemd ユニットの作業場所です。`.venv/` はこのプロジェクト専用です。
 - `ipc/` と `protocol/` は [Debian 配布の Mozc ソース](https://deb.debian.org/debian/pool/main/m/mozc/mozc_2.28.4715.102+dfsg.orig.tar.xz) から生成されます。取得元と検証用ハッシュは [setup.sh](../setup.sh) にあります。これらは Git に含めません。再配布する場合は上流のライセンスと著作権表示を確認してください。
 - 実行時の設定は `$XDG_CONFIG_HOME/agentic-ime/`（既定は `~/.config/agentic-ime/`）に保存します。個人設定や API キーはコミットしないでください。
+
+## ローカル候補評価の測定
+
+### Mitsume
+
+Linux で Git、Python 3.11 以上、Rust/Cargo、CMake、C++ コンパイラが必要です。[Mozkey の採点アダプター](https://github.com/koyasi777/mozkey/tree/a8b3c1b8f8da2aa7df9506ff98515e49453e33fe/tools/mitsume) と同じ版の mitsume-engine、ggml、モデルを取得し、モデルの SHA-256 を検証します。成果物は .build 内です。Nano だけなら --medium を省きます。
+
+```sh
+.venv/bin/python -m tools.setup_mitsume --medium
+mkdir -p .build/local-test/mozc
+XDG_CONFIG_HOME="$PWD/.build/local-test" .venv/bin/python -m tools.local_benchmark --mitsume nano
+XDG_CONFIG_HOME="$PWD/.build/local-test" .venv/bin/python -m tools.local_benchmark --mitsume medium
+```
+
+測定は100例の候補採点で、初回の起動とモデル読み込みも含めます。入力待機45msと Mozc の候補取得は除外します。CPU 4スレッドで動作し、標準入出力を利用するため HTTP サーバーは不要です。
+
+### LFM3
+
+llama.cpp のチャット API をループバック限定で起動します。文法制約と1トークン生成に対応したモデルを使用してください。CPU 8スレッドでの測定例です。
+
+```sh
+llama-server -m /path/to/model.gguf --alias lfm3 --host 127.0.0.1 --port 18843 -ngl 0 -np 1 -c 1024 -t 8 -tb 8 --jinja --reasoning off --repeat-penalty 1.1
+```
+
+別の端末で実行します。Mozc の学習履歴を分離し、合成例だけを使います。
+
+```sh
+mkdir -p .build/local-test/mozc
+XDG_CONFIG_HOME="$PWD/.build/local-test" .venv/bin/python -m tools.local_benchmark --port 18843
+```
+
+100例について Mozc 先頭の正解数、ローカル選択の正解数、応答が120・300・500msを超えたら Mozc に戻した場合の正解数、HTTP往復の中央値・P95を表示します。入力停止後の180msと Mozc 候補取得時間は含みません。ベンチマークは設定画面のスイッチと独立しています。

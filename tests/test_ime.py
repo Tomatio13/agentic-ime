@@ -103,6 +103,221 @@ class Test(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_mitsume(self):
+        async def run():
+            w = s.mitsume.Worker()
+            self.assertIsNone(await w.rank("unknown", "絵を", ["書く", "描く"]))
+            if not s.mitsume.BINARY.exists():
+                return
+            try:
+                cfg = s.settings() | {"local_rank": True, "local_model": "nano"}
+                with (
+                    patch.object(s, "settings", return_value=cfg),
+                    patch.object(s, "worker", w),
+                    patch.object(s, "preview", return_value=["書く", "描く"]),
+                ):
+                    for ctx, index in (("手紙を", 0), ("絵を", 1)):
+                        reply = await s.predict(
+                            None, dict(local_rank=True, word="kaku", context=ctx)
+                        )
+                        self.assertEqual(reply["index"], index)
+            finally:
+                await w.close()
+
+        asyncio.run(run())
+
+    def test_local_service(self):
+        async def run():
+            cfg = s.settings()
+            q = dict(local_rank=True, word="kaku", context="絵を")
+
+            def mock(req):
+                self.assertEqual(
+                    str(req.url), "http://127.0.0.1:18843/v1/chat/completions"
+                )
+                self.assertNotIn("Authorization", req.headers)
+                return s.httpx.Response(
+                    200, json={"choices": [{"message": {"content": answer}}]}
+                )
+
+            async with s.httpx.AsyncClient(
+                transport=s.httpx.MockTransport(mock)
+            ) as client:
+                with (
+                    patch.object(s, "settings", return_value=cfg),
+                    patch.object(
+                        s, "preview", return_value=["書く", "描く"]
+                    ) as preview,
+                    patch.object(s, "api_token", side_effect=AssertionError),
+                ):
+                    self.assertTrue((await s.predict(client, q))["skipped"])
+                    cfg["local_rank"] = True
+                    cfg["local_model"] = "lfm3"
+                    self.assertTrue(
+                        (await s.predict(client, q | {"context": "Bearer abc"}))[
+                            "skipped"
+                        ]
+                    )
+                    self.assertTrue(
+                        (await s.predict(client, q | {"pipe_only": True}))["skipped"]
+                    )
+                    preview.assert_not_called()
+                    answer = "1"
+                    self.assertEqual((await s.predict(client, q))["index"], 1)
+                    for answer in ("9", "-1", "描く", None):
+                        self.assertTrue((await s.predict(client, q))["skipped"])
+
+        asyncio.run(run())
+
+    def test_local_without_cloud(self):
+        e.B.init()
+        from gi.repository import Gio
+
+        a = e.Engine(
+            connection=Gio.bus_get_sync(Gio.BusType.SESSION), object_path="/pipe"
+        )
+        a.do_focus_in()
+        a.cfg.update(local_rank=True, local_model="medium", completion=True)
+        self.assertFalse(a.active)
+        with (
+            patch.object(e, "send") as send,
+            patch.object(e.GLib, "timeout_add", return_value=None) as timer,
+            patch.object(a, "update_lookup_table") as table,
+            patch.object(a, "commit_text") as commit,
+        ):
+            for c in "ewo":
+                a.process(ord(c), 0)
+            a.process(e.B.KEY_Return, 0)
+            self.assertEqual(a.context, "えを")
+            send.assert_not_called()
+            for c in "kaku":
+                a.process(ord(c), 0)
+            timer.call_args.args[1]()
+            req, receive = send.call_args.args
+            self.assertTrue(req["pipe_only"])
+            rows = s.preview([dict(key_code=ord(c)) for c in "kaku"])
+            receive(dict(rows=rows, index=0))
+            a.process(32, 0)
+            self.assertIn(
+                "ローカル候補", table.call_args.args[0].get_candidate(a.pos).get_text()
+            )
+            a.process(e.B.KEY_Return, 0)
+            self.assertEqual(commit.call_args.args[0].get_text(), rows[0])
+            send.assert_called_once()
+            a.do_set_content_type(0, e.B.InputHints.PRIVATE)
+            self.assertFalse(a.local_enabled())
+            self.assertFalse(a.context)
+
+    def test_local_adoption(self):
+        e.B.init()
+        from gi.repository import Gio
+
+        a = e.Engine(
+            connection=Gio.bus_get_sync(Gio.BusType.SESSION), object_path="/adoption"
+        )
+        a.do_focus_in()
+        a.cfg.update(local_rank=True, local_model="medium")
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(e.adoption, "FILE", Path(folder) / "counts.json"),
+            patch.object(e, "send") as send,
+            patch.object(a, "commit_text"),
+        ):
+            stats = e.adoption.Totals()
+            with patch.object(e.adoption, "totals", stats):
+                for outcome in (
+                    "same",
+                    "accept",
+                    "mozc",
+                    "other",
+                    "escape",
+                    "focus",
+                    "disabled",
+                ):
+                    a.do_reset()
+                    a.cfg["measure_local"] = outcome != "disabled"
+                    a.context = "秘密"
+                    for c in "kaku":
+                        a.process(ord(c), 0)
+                    rows = s.preview([dict(key_code=ord(c)) for c in "kaku"])
+                    a.local_result = dict(
+                        rows=rows, index=0 if outcome == "same" else 1
+                    )
+                    a.process(32, 0)
+                    if outcome == "focus":
+                        a.do_focus_out_id()
+                        a.do_focus_in()
+                        a.cfg.update(local_rank=True, local_model="medium")
+                    elif outcome == "escape":
+                        a.process(e.B.KEY_Escape, 0)
+                    elif outcome == "mozc":
+                        a.do_candidate_clicked(0)
+                    else:
+                        if outcome == "other":
+                            a.do_cursor_down()
+                        a.process(e.B.KEY_Return, 0)
+            send.assert_not_called()
+            self.assertFalse(e.adoption.FILE.exists())
+            stats.flush()
+            stats.writer.join()
+            persisted = e.adoption.Totals().rows["medium"]
+            self.assertEqual(
+                persisted["same"], dict(shown=1, accepted=1, mozc=0, other=0)
+            )
+            self.assertEqual(
+                persisted["changed"], dict(shown=5, accepted=1, mozc=1, other=1)
+            )
+            title, detail = e.adoption.summary(persisted)
+            self.assertIn("2/6", title)
+            self.assertIn("1/5", detail)
+            self.assertIn("未確定・取消 2", detail)
+            raw = e.adoption.FILE.read_text()
+            self.assertNotIn("kaku", raw)
+            self.assertNotIn("秘密", json.dumps(json.loads(raw), ensure_ascii=False))
+
+    def test_local_engine(self):
+        e.B.init()
+        from gi.repository import Gio
+
+        a = e.Engine(
+            connection=Gio.bus_get_sync(Gio.BusType.SESSION), object_path="/local"
+        )
+        a.do_focus_in()
+        a.cfg["local_rank"] = True
+        a.cfg["completion"] = False
+        with (
+            patch.object(e, "send") as send,
+            patch.object(e, "count"),
+            patch.object(e.GLib, "timeout_add", return_value=None) as timer,
+        ):
+            for scenario in ("late", "changed", "first", "ready"):
+                a.do_reset()
+                a.active = True
+                a.context = "絵を"
+                for c in "kaku":
+                    a.process(ord(c), 0)
+                timer.call_args.args[1]()
+                q, receive = send.call_args.args
+                self.assertEqual(q, dict(local_rank=True, word="kaku", context="絵を"))
+                rows = s.preview([dict(key_code=ord(c)) for c in "kaku"])
+                result = dict(
+                    rows=rows if scenario != "changed" else ["別"],
+                    index=1 if scenario != "first" else 0,
+                )
+                if scenario != "late":
+                    receive(result)
+                a.process(32, 0)
+                if scenario == "late":
+                    receive(result)
+                if scenario == "first":
+                    self.assertEqual(a.local_index, 0)
+                self.assertEqual(a.pos, 1 if scenario == "ready" else 0)
+                self.assertEqual(a.pre, rows[a.pos])
+                self.assertIsNone(a.local_result)
+            with patch.object(a, "commit_text") as commit:
+                a.process(e.B.KEY_Return, 0)
+                self.assertEqual(commit.call_args.args[0].get_text(), rows[1])
+
     def test_repeat(self):
         e.B.init()
         from gi.repository import Gio

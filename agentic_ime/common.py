@@ -20,6 +20,9 @@ defaults = dict(
     rpm=30,
     timing=False,
     use_context=False,
+    local_rank=False,
+    local_model="nano",
+    measure_local=True,
 )
 
 

@@ -61,3 +61,7 @@ sudo install -m 644 .build/agentic.xml /usr/share/ibus/component/agentic.xml
 更新時は設定画面を閉じ、コード更新後に手順 2 と 3 を繰り返します。常駐サービスも再起動します。systemd 管理なら `systemctl --user restart agentic-ime.service` を使います。登録先が変わらないコード変更だけなら、入力を確定してから `ibus restart` でエンジンを読み直せます。
 
 削除時は別の入力ソースに切り替え、設定から Agentic IME を外します。手動起動ならその端末で Ctrl+C、systemd 管理なら `systemctl --user disable --now agentic-ime.service` で停止します。登録した `/usr/share/ibus/component/agentic.xml` を削除し、再ログインします。設定と利用量は標準では `~/.config/agentic-ime/` に残ります。
+
+### 端末から設定画面が開かない場合
+
+Ubuntu のデスクトップにログインした状態で `./preferences.py --desktop` を実行すると、systemd のユーザーセッションから設定を開きます。端末を閉じても画面は残ります。端末固有の API キーは引き継がないため、予測サービスを先に起動してください。

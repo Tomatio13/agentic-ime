@@ -1,5 +1,5 @@
 import sys
-from agentic_ime import skills
+from agentic_ime import adoption, skills
 import gi
 
 gi.require_version("Gtk", "4.0")
@@ -22,6 +22,10 @@ from agentic_ime.skill_settings import SkillSettings
 def activate(app):
     existing = app.get_active_window()
     if existing is not None:
+        # GNOME may ignore present() on a mapped, inactive Wayland window
+        # when systemd-run has no activation token. Re-map the same widgets.
+        if existing.get_mapped() and not existing.is_active():
+            existing.set_visible(False)
         existing.unminimize()
         existing.present()
         return
@@ -43,13 +47,23 @@ def activate(app):
     monitor.add(live)
     counts = Adw.ActionRow(title="この起動中の予測")
     monitor.add(counts)
+    local_stats = {}
+    for model, name in adoption.MODELS.items():
+        row = Adw.ActionRow(title=name)
+        monitor.add(row)
+        local_stats[model] = row
     add = Gtk.Button(label="許可リストに追加", valign=Gtk.Align.CENTER)
-    detection_row = Adw.ActionRow(
-        title="入力欄で自動補完キーを押して検出",
-        subtitle="識別子の許可は同名の全アプリが対象です。入力元不明時は登録不要です。手動AI変換には登録不要です。",
+    # Keep the variable-length identifier out of ActionRow's title/suffix
+    # measurement. Some GTK 4 builds loop during the first allocation.
+    permissions = Adw.PreferencesGroup(
+        title="自動補完の許可リスト",
+        description="許可は同じ識別子の全アプリに適用されます。入力元が不明な場合や手動AI変換だけを使う場合は登録不要です。",
     )
-    detection_row.add_suffix(add)
-    monitor.add(detection_row)
+    page.add(permissions)
+    detection_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
+    permissions.add(detection_label)
+    add.set_halign(Gtk.Align.START)
+    permissions.add(add)
     billing = Adw.PreferencesGroup(
         title="IME の今月の利用量",
         description="この端末の集計開始後に受信した応答のみ。接続テストを含みます。",
@@ -109,6 +123,7 @@ def activate(app):
     page.add(group)
     fields = {}
     cfg = settings()
+    models = ("nano", "medium", "lfm3")
     for k, label in zip(
         defaults.keys(),
         [
@@ -122,9 +137,20 @@ def activate(app):
             "リクエスト上限 / 分",
             "AI変換の待ち時間を計測（文字列は保存しません）",
             "AI変換・精密変換に直前の確定文を最大80文字送信",
+            "実験機能 · ローカル候補評価（Mitsume は単独で動作）",
+            "ローカル評価モデル",
+            "ローカル候補の採用率を集計（件数のみ）",
         ],
     ):
-        if type(cfg[k]) is bool:
+        if k == "local_model":
+            row = Adw.ComboRow(
+                title=label,
+                model=Gtk.StringList.new(
+                    ["Mitsume Nano", "Mitsume Medium", "LFM3 (127.0.0.1:18843)"]
+                ),
+            )
+            row.set_selected(models.index(cfg[k]) if cfg[k] in models else 0)
+        elif type(cfg[k]) is bool:
             row = Adw.SwitchRow(title=label, active=cfg[k])
         else:
             row = Adw.EntryRow(title=label, text=str(cfg[k]))
@@ -134,7 +160,11 @@ def activate(app):
 
     def apply(btn):
         d = {
-            k: r.get_active() if isinstance(r, Adw.SwitchRow) else r.get_text().strip()
+            k: models[r.get_selected()]
+            if k == "local_model"
+            else r.get_active()
+            if isinstance(r, Adw.SwitchRow)
+            else r.get_text().strip()
             for k, r in fields.items()
         }
         try:
@@ -219,8 +249,21 @@ def activate(app):
         nonlocal last
         if not win.get_visible():
             return False
+        try:
+            totals = adoption.read()
+            for model, row in local_stats.items():
+                title, details = adoption.summary(totals[model])
+                row.set_visible(
+                    model == models[fields["local_model"].get_selected()]
+                    or any(r["shown"] for r in totals[model].values())
+                )
+                row.set_title(adoption.MODELS[model] + " · " + title)
+                row.set_subtitle(details)
+        except (ValueError, AttributeError, OSError):
+            for row in local_stats.values():
+                row.set_subtitle("集計を読み込めません")
         last, message = detection()
-        detection_row.set_title(GLib.markup_escape_text(message))
+        detection_label.set_text(message)
         add.set_sensitive(
             bool(last and last not in allowed_clients(fields["clients"].get_text()))
         )
@@ -238,4 +281,4 @@ def activate(app):
 def main():
     app = Adw.Application(application_id="org.agentic.IME.Settings")
     app.connect("activate", activate)
-    app.run(sys.argv)
+    raise SystemExit(app.run(sys.argv))

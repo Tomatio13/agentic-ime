@@ -1,4 +1,4 @@
-from agentic_ime import guards, skills, timing
+from agentic_ime import adoption, guards, skills, timing
 import hashlib
 import subprocess
 import sys
@@ -41,7 +41,7 @@ def connect_service(s):
         s.connect(sock)
         return
     except (FileNotFoundError, ConnectionRefusedError):
-        if not token_available():
+        if not token_available() and not settings()["local_rank"]:
             raise
     child = subprocess.Popen(
         [sys.executable, str(Path(__file__).resolve().parents[1] / "service.py")],
@@ -117,6 +117,7 @@ class Engine(B.Engine):
         self.clear()
 
     def cancel(self):
+        self.local_result = None
         self.serial += 1
         if self.timer:
             GLib.source_remove(self.timer)
@@ -137,6 +138,7 @@ class Engine(B.Engine):
         self.tail = ""
 
     def clear(self):
+        self.roman = ""
         self.last_preview = None
         if self.metrics.start is not None:
             self.metrics.change(False)
@@ -145,6 +147,8 @@ class Engine(B.Engine):
         self.session_id = None
         self.context = ""
         self.rows = []
+        self.local_index = None
+        self.measured_model = None
         self.pos = 0
         self.pre = ""
         self.selection = None
@@ -291,6 +295,43 @@ class Engine(B.Engine):
         combined = self.context + value
         # Check before truncation can remove a credential prefix.
         self.context = "" if guards.sensitive(combined) else combined[-150:]
+
+    def local_enabled(self):
+        # Only the local pipe backend can run without cloud consent.
+        return (
+            self.safe
+            and self.cfg["local_rank"]
+            and (self.active or self.cfg["local_model"] in ("nano", "medium"))
+        )
+
+    def prepare_local(self):
+        if not (
+            self.local_enabled()
+            and self.context
+            and 2 <= len(self.roman) <= 32
+            and self.pre
+            and all("ぁ" <= c <= "ん" for c in self.pre)
+        ):
+            return
+        serial = self.serial
+        request = dict(local_rank=True, word=self.roman, context=self.context[-32:])
+        if not self.active:
+            request["pipe_only"] = True
+
+        def receive(data):
+            if serial == self.serial:
+                self.pending = None
+                if "rows" in data:
+                    self.local_result = data
+
+        def start():
+            if serial == self.serial:
+                self.timer = None
+                self.pending = send(request, receive)
+
+        self.timer = GLib.timeout_add(
+            180 if self.cfg["local_model"] == "lfm3" else 45, start
+        )
 
     def schedule(self, task):
         if not self.active or not self.cfg["completion"]:
@@ -477,7 +518,7 @@ class Engine(B.Engine):
         self.pre = ""
         self.hide_preedit_text()
         self.commit_text(text(value))
-        if self.active:
+        if self.active or self.local_enabled():
             self.remember(value)
         self.aux()
         count("inserted")
@@ -494,7 +535,7 @@ class Engine(B.Engine):
         self.pre = pre
         if o.result.value:
             self.commit_text(text(o.result.value))
-            if self.active:
+            if self.active or self.local_enabled():
                 self.remember(o.result.value)
         self.original_cursor = o.preedit.cursor
         p = text(self.pre)
@@ -506,7 +547,8 @@ class Engine(B.Engine):
         if self.rows:
             table = B.LookupTable.new(9, self.pos, True, True)
             for i, c in enumerate(self.rows):
-                table.append_candidate(text(c.value))
+                label = "  ✦ ローカル候補" if i == self.local_index else ""
+                table.append_candidate(text(c.value + label))
             self.update_lookup_table(table, True)
         else:
             self.hide_lookup_table()
@@ -714,6 +756,7 @@ class Engine(B.Engine):
                 self.aux("AI OFF")
             return True
         self.last_preview = None
+        local_result = self.local_result
         tail = self.tail
         self.selection = None
         self.cancel()
@@ -732,7 +775,12 @@ class Engine(B.Engine):
         if self.rows and sk in (K.SPACE, K.DOWN, K.UP):
             self.choose(self.pos + (-1 if sk == K.UP or sk == K.SPACE and mods else 1))
             return True
+        model = self.measured_model
+        self.measured_model = None
+        previous = self.rows
+        recommendation = self.local_index
         self.rows = []
+        self.local_index = None
         if sk:
             event = dict(special_key=sk, modifier_keys=[K.SHIFT] if mods else [])
         elif 33 <= key <= 126:
@@ -742,14 +790,62 @@ class Engine(B.Engine):
             return False
         if sk in (K.LEFT, K.RIGHT, K.BACKSPACE, K.DEL, K.HOME, K.END):
             self.context = ""
+        if self.cfg["local_rank"] and not mods and 97 <= key <= 122:
+            if not self.pre:
+                self.roman = chr(key)
+            elif self.roman and len(self.roman) < 32 and not self.rows:
+                self.roman += chr(key)
+            else:
+                self.roman = ""
+        else:
+            self.roman = ""
         o = self.session.key(K(**event))
         if not o.consumed:
             self.context = ""
             return False
+        if model and o.result.value:
+            # Compare the committed surface, not the last highlighted position.
+            event = (
+                "accepted"
+                if o.result.value == previous[recommendation].value
+                else "mozc"
+                if o.result.value == previous[0].value
+                else "other"
+            )
+            adoption.totals.record(model, recommendation != 0, event)
         if sk == K.SPACE and o.all_candidate_words.candidates:
             self.rows = list(o.all_candidate_words.candidates)
             self.pos = 0
+            if local_result and not mods and self.local_enabled():
+                # Mozc history can reorder the live list relative to the preview.
+                # Use the live candidate ID only for a unique surface match.
+                ranked = local_result["rows"]
+                index = local_result["index"]
+                live = [c.value for c in self.rows[:10]]
+                if (
+                    type(index) is int
+                    and 0 <= index < len(ranked)
+                    and live.count(ranked[index]) == 1
+                ):
+                    index = live.index(ranked[index])
+                    self.local_index = index
+                    if index:
+                        self.choose(index)
+                    else:
+                        self.render(o)
+                    model = local_result.get("model", self.cfg["local_model"])
+                    if (
+                        self.cfg["measure_local"]
+                        and adoption.totals
+                        and model in adoption.MODELS
+                    ):
+                        self.measured_model = model
+                        adoption.totals.record(model, index != 0, "shown")
+                    self.aux("✦ ローカル候補 · ↑↓ 選択")
+                    return True
         self.render(o)
+        if self.roman and not o.result.value:
+            self.prepare_local()
         return True
 
 
@@ -762,4 +858,14 @@ def main():
     bus.request_name("org.freedesktop.IBus.Agentic", 0)
     bus.connect("disconnected", lambda *_: B.quit())
     GLib.timeout_add_seconds(60, timing.totals.flush)
-    B.main()
+    try:
+        adoption.totals = adoption.Totals()
+    except (ValueError, AttributeError, OSError):
+        pass  # A broken statistics file must not prevent typing.
+    if adoption.totals:
+        GLib.timeout_add_seconds(5, adoption.totals.flush)
+    try:
+        B.main()
+    finally:
+        if adoption.totals:
+            adoption.totals.finish()
